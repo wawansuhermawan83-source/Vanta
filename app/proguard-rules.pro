@@ -1,0 +1,6 @@
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-keep class moe.shizuku.** { *; }
+-dontwarn moe.shizuku.**
+-keepattributes *Annotation*
+-keep class dev.vanta.tuner.core.** { *; }

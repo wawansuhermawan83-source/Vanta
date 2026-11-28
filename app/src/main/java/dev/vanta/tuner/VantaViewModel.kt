@@ -1,0 +1,976 @@
+package dev.vanta.tuner
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.vanta.tuner.core.Cat
+import dev.vanta.tuner.core.DeviceInfo
+import dev.vanta.tuner.core.DnsPreset
+import dev.vanta.tuner.core.GuardService
+import dev.vanta.tuner.core.LogEntry
+import dev.vanta.tuner.core.OneShot
+import dev.vanta.tuner.core.Profile
+import dev.vanta.tuner.core.Shell
+import dev.vanta.tuner.core.ShellMode
+import dev.vanta.tuner.core.Stats
+import dev.vanta.tuner.core.Store
+import dev.vanta.tuner.core.Tweak
+import dev.vanta.tuner.core.TweakState
+import dev.vanta.tuner.core.Tweaks
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+enum class Tab(val label: String, val index: String) {
+    CONSOLE("CONSOLE", "01"),
+    TUNE("TUNE", "02"),
+    APPS("APPS", "03"),
+    MONITOR("MONITOR", "04"),
+    SHELL("SHELL", "05")
+}
+
+data class AppEntry(
+    val pkg: String,
+    val label: String,
+    val system: Boolean,
+    val game: Boolean,
+    val enabled: Boolean
+)
+
+enum class AppFilter(val label: String) {
+    GAMES("GAMES"),
+    USER("USER"),
+    SYSTEM("SYSTEM"),
+    BLOAT("BLOAT")
+}
+
+/** Screenshot-only states. The real app never uses these. */
+enum class PreviewMode { CONSOLE, TUNE, TUNE_SAMSUNG, APPS, MONITOR, SHELL, SETTINGS, ONBOARDING }
+
+sealed interface VSheet {
+    data object Resolution : VSheet
+    data object Refresh : VSheet
+    data object Dns : VSheet
+    data class ProfileSheet(val profile: Profile) : VSheet
+    data class AppSheet(val app: AppEntry) : VSheet
+    data class TweakSheet(val tweak: Tweak) : VSheet
+}
+
+data class ConfirmRequest(
+    val title: String,
+    val body: String,
+    val command: String? = null,
+    val danger: Boolean = false,
+    val label: String = "APPLY",
+    val onConfirm: () -> Unit
+)
+
+class VantaViewModel(app: Application) : AndroidViewModel(app) {
+    private val vanta = app as VantaApp
+    val store: Store = vanta.store
+    private val engine = vanta.engine
+    private val reader = vanta.device
+
+    var tab by mutableStateOf(Tab.CONSOLE)
+    var settingsOpen by mutableStateOf(false)
+    var onboarding by mutableStateOf(!store.onboarded)
+    var sheet by mutableStateOf<VSheet?>(null)
+    var confirm by mutableStateOf<ConfirmRequest?>(null)
+    var toast by mutableStateOf<String?>(null)
+    var busy by mutableStateOf<String?>(null)
+    var progress by mutableStateOf<String?>(null)
+
+    var shellMode by mutableStateOf(ShellMode.NONE)
+    var device by mutableStateOf<DeviceInfo?>(null)
+    var stats by mutableStateOf(Stats())
+    var states by mutableStateOf<Map<String, TweakState>>(emptyMap())
+    var values by mutableStateOf<Map<String, String?>>(emptyMap())
+    var pending by mutableStateOf(store.pending())
+    var now by mutableStateOf(System.currentTimeMillis())
+    val cpuHistory = mutableStateListOf<Float>()
+
+    var paper by mutableStateOf(store.paper)
+        private set
+    var guardSeconds by mutableStateOf(store.guardSeconds)
+        private set
+    var showTechnical by mutableStateOf(store.showTechnical)
+        private set
+    var haptics by mutableStateOf(store.haptics)
+        private set
+    var hudRunning by mutableStateOf(store.hudEnabled)
+        private set
+
+    var query by mutableStateOf("")
+    var category by mutableStateOf<Cat?>(null)
+    var appQuery by mutableStateOf("")
+    var appFilter by mutableStateOf(AppFilter.GAMES)
+    var apps by mutableStateOf<List<AppEntry>>(emptyList())
+    var appsLoading by mutableStateOf(false)
+    var showSystemApps by mutableStateOf(false)
+    var compileLog by mutableStateOf("")
+
+    var shellLines = mutableStateListOf<String>()
+    var shellInput by mutableStateOf("")
+    var nativeSize by mutableStateOf<Pair<Int, Int>?>(null)
+    var currentSize by mutableStateOf<Pair<Int, Int>?>(null)
+    var currentDensity by mutableStateOf<Int?>(null)
+    var dnsMode by mutableStateOf("auto")
+    var dnsHost by mutableStateOf("")
+    var refreshRates by mutableStateOf(listOf(60f))
+
+    var logVersion by mutableStateOf(0)
+    val logs: List<LogEntry> get() { logVersion; return store.logs() }
+
+    var overlayToken by mutableStateOf(0)
+        private set
+
+    private var appsLoaded = false
+
+    init {
+        if (!previewMode) {
+            viewModelScope.launch {
+                val mode = withContext(Dispatchers.IO) { Shell.detect() }
+                shellMode = mode
+                val info = withContext(Dispatchers.IO) { reader.info() }
+                device = info
+                refreshRates = withContext(Dispatchers.IO) { reader.supportedRefreshRates() }
+                nativeSize = withContext(Dispatchers.IO) { engine.nativeResolution() }
+                currentSize = withContext(Dispatchers.IO) { engine.currentResolution() }
+                currentDensity = withContext(Dispatchers.IO) { engine.currentDensity() }
+                refreshTweaks()
+                withContext(Dispatchers.IO) { engine.recoverOnLaunch() }
+                pending = store.pending()
+                loadApps()
+                tick()
+            }
+        }
+    }
+
+    private suspend fun tick() {
+        var frame = 0
+        while (viewModelScope.isActive) {
+            val s = withContext(Dispatchers.IO) { runCatching { reader.stats() }.getOrDefault(Stats()) }
+            stats = s
+            cpuHistory.add(s.cpu.toFloat())
+            if (cpuHistory.size > 72) cpuHistory.removeAt(0)
+            now = System.currentTimeMillis()
+            pending = store.pending()
+            if (frame % 15 == 0) {
+                shellMode = withContext(Dispatchers.IO) { Shell.refresh() }
+            }
+            frame++
+            delay(1000)
+        }
+    }
+
+    fun refreshShell() {
+        viewModelScope.launch {
+            val mode = withContext(Dispatchers.IO) { Shell.detect() }
+            shellMode = mode
+            if (mode != ShellMode.NONE) refreshTweaks()
+            flash(if (mode == ShellMode.NONE) "No privileged shell. Open Shizuku." else "Connected via ${mode.label}.")
+        }
+    }
+
+    fun refreshTweaks() {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { engine.readStates(Tweaks.all) }
+            states = res.mapValues { it.value.first }
+            values = res.mapValues { it.value.second }
+        }
+    }
+
+    fun refreshApps() {
+        appsLoaded = false
+        loadApps()
+    }
+
+    private fun loadApps() {
+        if (appsLoaded || appsLoading) return
+        appsLoaded = true
+        viewModelScope.launch {
+            appsLoading = true
+            val pm = getApplication<Application>().packageManager
+            val list = withContext(Dispatchers.IO) {
+                val found = mutableMapOf<String, AppEntry>()
+                runCatching {
+                    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+                    pm.queryIntentActivities(intent, flags).forEach { ri ->
+                        val ai = ri.activityInfo?.applicationInfo ?: return@forEach
+                        val enabled = runCatching {
+                            pm.getApplicationEnabledSetting(ai.packageName) !=
+                                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                        }.getOrDefault(true)
+                        found[ai.packageName] = AppEntry(
+                            pkg = ai.packageName,
+                            label = pm.getApplicationLabel(ai).toString(),
+                            system = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+                            game = ai.category == ApplicationInfo.CATEGORY_GAME,
+                            enabled = enabled
+                        )
+                    }
+                }
+                Tweaks.bloat.forEach { b ->
+                    if (found.containsKey(b.pkg)) return@forEach
+                    runCatching {
+                        val ai = pm.getApplicationInfo(b.pkg, 0)
+                        found[b.pkg] = AppEntry(
+                            pkg = b.pkg,
+                            label = pm.getApplicationLabel(ai).toString(),
+                            system = true,
+                            game = false,
+                            enabled = pm.getApplicationEnabledSetting(b.pkg) !=
+                                PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                        )
+                    }
+                }
+                found.values.sortedWith(compareByDescending<AppEntry> { it.game }.thenBy { it.label.lowercase() })
+            }
+            apps = list
+            appsLoading = false
+        }
+    }
+
+    fun flash(msg: String) {
+        toast = msg
+        viewModelScope.launch {
+            delay(4200)
+            if (toast == msg) toast = null
+        }
+    }
+
+    fun dismissOnboarding() {
+        store.onboarded = true
+        onboarding = false
+    }
+
+    fun goTo(t: Tab) {
+        tab = t
+        if (t == Tab.APPS) loadApps()
+        if (t == Tab.MONITOR) hudRunning = store.hudEnabled
+    }
+
+    // ---------- tweak actions ----------
+
+    fun requestApply(t: Tweak) {
+        val reason = device?.let { t.unsupportedReason(it) }
+        if (reason != null) {
+            flash(reason)
+            return
+        }
+        if (states[t.id] == TweakState.UNSUPPORTED) {
+            flash("${t.title} is not installed on this device.")
+            return
+        }
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Apply ${t.title}",
+            body = t.detail + (t.warn?.let { "\n\nWARNING · $it" } ?: ""),
+            command = t.commands().joinToString("\n"),
+            danger = t.risk >= 3,
+            label = if (t.reboot) "APPLY + REBOOT LATER" else "APPLY",
+            onConfirm = {
+                confirm = null
+                applyTweak(t)
+            }
+        )
+    }
+
+    private fun applyTweak(t: Tweak) {
+        viewModelScope.launch {
+            busy = "Applying ${t.title}"
+            val out = withContext(Dispatchers.IO) { engine.apply(t) }
+            busy = null
+            flash(out.message)
+            refreshTweaks()
+            pending = store.pending()
+            logVersion++
+        }
+    }
+
+    fun requestRevert(t: Tweak) {
+        confirm = ConfirmRequest(
+            title = "Revert ${t.title}",
+            body = "Restore the exact values captured before VANTA changed this setting. If no snapshot exists, the system default is restored.",
+            command = t.revertPreview().joinToString("\n"),
+            danger = false,
+            label = "REVERT",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Reverting ${t.title}"
+                    val out = withContext(Dispatchers.IO) { engine.revert(t) }
+                    busy = null
+                    flash(out.message)
+                    refreshTweaks()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestProfile(p: Profile) {
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Apply ${p.title} profile",
+            body = p.detail + "\n\n${p.steps.size} settings will be checked. Existing values are snapshotted per tweak and can be restored individually or all at once.",
+            command = p.steps.joinToString("\n") { "${if (it.on) "+" else "−"} ${Tweaks.byId[it.id]?.title ?: it.id}" },
+            danger = p.id == "performance" || p.id == "gaming",
+            label = "APPLY PROFILE",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Applying ${p.title}"
+                    val out = withContext(Dispatchers.IO) { engine.applySteps(p.steps) }
+                    busy = null
+                    flash(out.message)
+                    refreshTweaks()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestRevertAll() {
+        confirm = ConfirmRequest(
+            title = "Restore everything",
+            body = "Revert every VANTA-managed tweak, reset display size/density, unlock refresh rate and restore private DNS to the values captured before any change. This is the panic button.",
+            command = "revert all snapshots\nwm size reset\nwm density reset\nsettings delete peak_refresh_rate\nrestore private DNS",
+            danger = true,
+            label = "RESTORE STOCK",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Restoring stock values"
+                    val out = withContext(Dispatchers.IO) { engine.revertAll() }
+                    busy = null
+                    pending = null
+                    flash(out.message)
+                    refreshTweaks()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestAction(a: OneShot) {
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = a.title,
+            body = a.detail + (a.warn?.let { "\n\nNOTE · $it" } ?: ""),
+            command = a.cmd,
+            danger = a.risk >= 2,
+            label = "RUN",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = a.title
+                    val out = withContext(Dispatchers.IO) {
+                        engine.runAction(a) { line ->
+                            withContext(Dispatchers.Main) {
+                                progress = line.take(80)
+                            }
+                        }
+                    }
+                    busy = null
+                    progress = null
+                    flash(out.message)
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    // ---------- display ----------
+
+    fun openResolution() {
+        sheet = VSheet.Resolution
+        viewModelScope.launch {
+            nativeSize = withContext(Dispatchers.IO) { engine.nativeResolution() }
+            currentSize = withContext(Dispatchers.IO) { engine.currentResolution() }
+            currentDensity = withContext(Dispatchers.IO) { engine.currentDensity() }
+        }
+    }
+
+    fun applyResolution(w: Int, h: Int) {
+        viewModelScope.launch {
+            busy = "Changing resolution"
+            val out = withContext(Dispatchers.IO) { engine.applyResolution(w, h) }
+            busy = null
+            flash(out.message)
+            pending = store.pending()
+            sheet = null
+            refreshTweaks()
+            logVersion++
+        }
+    }
+
+    fun applyDensity(dpi: Int) {
+        viewModelScope.launch {
+            busy = "Changing density"
+            val out = withContext(Dispatchers.IO) { engine.applyDensity(dpi) }
+            busy = null
+            flash(out.message)
+            pending = store.pending()
+            sheet = null
+            refreshTweaks()
+            logVersion++
+        }
+    }
+
+    fun resetDisplay() {
+        viewModelScope.launch {
+            busy = "Resetting display"
+            val out = withContext(Dispatchers.IO) { engine.resetDisplay() }
+            busy = null
+            flash(out.message)
+            pending = store.pending()
+            sheet = null
+            logVersion++
+        }
+    }
+
+    fun openRefresh() {
+        sheet = VSheet.Refresh
+    }
+
+    fun applyRefresh(rate: Float) {
+        viewModelScope.launch {
+            busy = "Locking refresh rate"
+            val out = withContext(Dispatchers.IO) { engine.applyRefresh(rate) }
+            busy = null
+            flash(out.message)
+            pending = store.pending()
+            sheet = null
+            logVersion++
+        }
+    }
+
+    fun resetRefresh() {
+        viewModelScope.launch {
+            busy = "Resetting refresh rate"
+            val out = withContext(Dispatchers.IO) { engine.resetRefresh() }
+            busy = null
+            flash(out.message)
+            pending = store.pending()
+            sheet = null
+            logVersion++
+        }
+    }
+
+    // ---------- DNS ----------
+
+    fun openDns() {
+        sheet = VSheet.Dns
+        viewModelScope.launch {
+            val (mode, host) = withContext(Dispatchers.IO) { engine.currentDns() }
+            dnsMode = mode
+            dnsHost = host.takeIf { it != "null" }.orEmpty()
+        }
+    }
+
+    fun applyDns(preset: DnsPreset, custom: String?) {
+        viewModelScope.launch {
+            busy = "Applying DNS"
+            val out = withContext(Dispatchers.IO) { engine.applyDns(preset, custom) }
+            busy = null
+            flash(out.message)
+            sheet = null
+            logVersion++
+        }
+    }
+
+    fun resetDns() {
+        viewModelScope.launch {
+            busy = "Restoring DNS"
+            val out = withContext(Dispatchers.IO) { engine.resetDns() }
+            busy = null
+            flash(out.message)
+            sheet = null
+            logVersion++
+        }
+    }
+
+    // ---------- pending guard ----------
+
+    fun keepPending() {
+        GuardService.keep(getApplication())
+        store.clearPending()
+        store.clearDisplaySnapshot()
+        pending = null
+        flash("Changes kept. Snapshot retained.")
+    }
+
+    fun revertPendingNow() {
+        GuardService.revertNow(getApplication())
+        pending = null
+        flash("Reverting now…")
+        viewModelScope.launch {
+            delay(1200)
+            pending = store.pending()
+            refreshTweaks()
+        }
+    }
+
+    // ---------- apps ----------
+
+    fun openAppSheet(a: AppEntry) {
+        sheet = VSheet.AppSheet(a)
+    }
+
+    fun launchApp(a: AppEntry) {
+        val pm = getApplication<Application>().packageManager
+        val intent = pm.getLaunchIntentForPackage(a.pkg)
+        if (intent == null) {
+            flash("No launch activity for ${a.pkg}.")
+            return
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
+            .onFailure { flash("Could not launch: ${it.message}") }
+    }
+
+    fun optimizeApp(a: AppEntry) {
+        viewModelScope.launch {
+            busy = "Compiling ${a.label}"
+            compileLog = ""
+            val out = withContext(Dispatchers.IO) {
+                engine.setAppCompile(a.pkg) { line ->
+                    withContext(Dispatchers.Main) {
+                        compileLog = line.take(120)
+                        progress = line.take(80)
+                    }
+                }
+            }
+            busy = null
+            progress = null
+            flash(out.message)
+            logVersion++
+        }
+    }
+
+    fun forceStopApp(a: AppEntry) {
+        viewModelScope.launch {
+            busy = "Stopping ${a.label}"
+            val out = withContext(Dispatchers.IO) { engine.forceStop(a.pkg) }
+            busy = null
+            flash(out.message)
+            logVersion++
+        }
+    }
+
+    fun requestFreeze(a: AppEntry) {
+        val freeze = a.enabled
+        confirm = ConfirmRequest(
+            title = if (freeze) "Freeze ${a.label}?" else "Unfreeze ${a.label}?",
+            body = if (freeze)
+                "Disables ${a.pkg} for user 0. It disappears from the launcher and stops running. Reversible from this screen or with: pm enable ${a.pkg}"
+            else "Re-enables ${a.pkg} for user 0.",
+            command = if (freeze) "pm disable-user --user 0 ${a.pkg}" else "pm enable ${a.pkg}",
+            danger = freeze,
+            label = if (freeze) "FREEZE" else "UNFREEZE",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = if (freeze) "Freezing ${a.label}" else "Unfreezing ${a.label}"
+                    val out = withContext(Dispatchers.IO) { engine.setAppEnabled(a.pkg, !freeze) }
+                    busy = null
+                    flash(out.message)
+                    refreshApps()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestAppCompileConfirm(a: AppEntry) {
+        confirm = ConfirmRequest(
+            title = "Compile ${a.label}",
+            body = "Runs a speed-profile AOT compilation. Reduces first-launch and in-game stutter. Can take a minute and warms the device. No data is deleted.",
+            command = "cmd package compile -m speed-profile -f ${a.pkg}",
+            danger = false,
+            label = "COMPILE",
+            onConfirm = {
+                confirm = null
+                sheet = null
+                optimizeApp(a)
+            }
+        )
+    }
+
+    // ---------- shell ----------
+
+    fun runShell(cmd: String = shellInput) {
+        val c = cmd.trim()
+        if (c.isEmpty()) return
+        shellInput = ""
+        shellLines.add("vanta@${device?.model ?: "android"} ~ $ $c")
+        viewModelScope.launch {
+            busy = "Running command"
+            val res = withContext(Dispatchers.IO) {
+                engine.execStream(c, 120_000) { line ->
+                    withContext(Dispatchers.Main) {
+                        if (shellLines.size > 600) shellLines.removeAt(0)
+                        shellLines.add(line)
+                    }
+                }
+            }
+            if (res.out.isBlank() && res.text.isNotBlank()) shellLines.add(res.text)
+            shellLines.add("— exit ${res.code}${if (res.err.isNotBlank()) " · ${res.err}" else ""}")
+            if (shellLines.size > 600) shellLines = shellLines.takeLast(500).toMutableStateList()
+            busy = null
+            logVersion++
+        }
+    }
+
+    fun clearShell() {
+        shellLines.clear()
+    }
+
+    fun shellText(): String = shellLines.joinToString("\n")
+
+    fun runScript(text: String) {
+        if (text.isBlank()) {
+            flash("Script is empty.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Run script",
+            body = "The imported script will run line-by-line with shell privileges. Review it first. VANTA cannot snapshot arbitrary script changes.",
+            command = text.take(4000),
+            danger = true,
+            label = "RUN SCRIPT",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    shellLines.add("vanta@device ~ $ [script ${text.lines().size} lines]")
+                    busy = "Running script"
+                    val res = withContext(Dispatchers.IO) {
+                        engine.execStream(text, 180_000) { line ->
+                            withContext(Dispatchers.Main) {
+                                shellLines.add(line)
+                                progress = line.take(80)
+                            }
+                        }
+                    }
+                    shellLines.add("— exit ${res.code}")
+                    busy = null
+                    progress = null
+                    tab = Tab.SHELL
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    // ---------- HUD ----------
+
+    fun startHud() {
+        val ctx = getApplication<Application>()
+        if (!android.provider.Settings.canDrawOverlays(ctx)) {
+            overlayToken++
+            flash("Grant 'Display over other apps' to run the HUD.")
+            return
+        }
+        if (!dev.vanta.tuner.overlay.HudService.start(ctx)) {
+            flash("Android refused to start the HUD service. Try again from the foreground.")
+            return
+        }
+        store.hudEnabled = true
+        hudRunning = true
+        flash("HUD running. Drag to move, long-press to close.")
+    }
+
+    fun stopHud() {
+        dev.vanta.tuner.overlay.HudService.stop(getApplication())
+        store.hudEnabled = false
+        hudRunning = false
+        flash("HUD stopped.")
+    }
+
+    fun overlayRequestToken(): Int = overlayToken
+
+    // ---------- settings ----------
+
+    fun choosePaper(v: Boolean) {
+        paper = v
+        store.paper = v
+    }
+
+    fun chooseGuardSeconds(v: Int) {
+        guardSeconds = v
+        store.guardSeconds = v
+    }
+
+    fun setTechnical(v: Boolean) {
+        showTechnical = v
+        store.showTechnical = v
+    }
+
+    fun chooseHaptics(v: Boolean) {
+        haptics = v
+        store.haptics = v
+    }
+
+    fun exportJson(): String = store.export()
+
+    fun importConfig(text: String) {
+        val json = runCatching { JSONObject(text) }.getOrNull()
+        if (json == null) {
+            flash("That is not a VANTA export file.")
+            return
+        }
+        val statesJson = json.optJSONObject("states") ?: run {
+            flash("Export has no states.")
+            return
+        }
+        val steps = mutableListOf<dev.vanta.tuner.core.Step>()
+        statesJson.keys().forEach { id ->
+            if (Tweaks.byId.containsKey(id)) {
+                steps += dev.vanta.tuner.core.Step(id, statesJson.optString(id) == "ON")
+            }
+        }
+        if (steps.isEmpty()) {
+            flash("No known tweaks in that file.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Import ${steps.size} settings",
+            body = "VANTA will match the imported on/off states. Current values are snapshotted first, so every change stays reversible.",
+            command = steps.joinToString("\n") { "${if (it.on) "+" else "−"} ${Tweaks.byId[it.id]?.title}" },
+            danger = true,
+            label = "IMPORT",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Importing settings"
+                    val out = withContext(Dispatchers.IO) { engine.applySteps(steps) }
+                    busy = null
+                    flash(out.message)
+                    refreshTweaks()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun clearLogs() {
+        store.clearLogs()
+        logVersion++
+    }
+
+    fun requestOpenShizuku() {
+        val ctx = getApplication<Application>()
+        val pm = ctx.packageManager
+        val intent = pm.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { ctx.startActivity(intent) }.onFailure { flash("Could not open Shizuku.") }
+        } else {
+            flash("Shizuku is not installed.")
+        }
+    }
+
+    fun requestShizukuPermission() {
+        if (!Shell.requestShizuku()) {
+            flash("Shizuku service is not running. Open Shizuku and start it first.")
+        }
+    }
+
+    fun onShizukuResult(granted: Boolean) {
+        if (granted) {
+            flash("Shizuku granted.")
+            refreshShell()
+        } else {
+            flash("Shizuku permission denied.")
+        }
+    }
+
+    fun shellTest() {
+        viewModelScope.launch {
+            busy = "Testing shell"
+            val res = withContext(Dispatchers.IO) { Shell.exec("id; getprop ro.product.model") }
+            busy = null
+            flash(if (res.ok) res.text.replace("\n", " · ") else res.text)
+        }
+    }
+
+    fun totalActive(): Int = states.count { it.value == TweakState.ON }
+
+    /** Deterministic state used only by the Roborazzi screenshot host. */
+    fun seedPreview(mode: PreviewMode) {
+        tab = when (mode) {
+            PreviewMode.CONSOLE, PreviewMode.ONBOARDING -> Tab.CONSOLE
+            PreviewMode.TUNE, PreviewMode.TUNE_SAMSUNG -> Tab.TUNE
+            PreviewMode.APPS -> Tab.APPS
+            PreviewMode.MONITOR -> Tab.MONITOR
+            PreviewMode.SHELL -> Tab.SHELL
+            PreviewMode.SETTINGS -> Tab.CONSOLE
+        }
+        settingsOpen = mode == PreviewMode.SETTINGS
+        onboarding = mode == PreviewMode.ONBOARDING
+        category = when (mode) {
+            PreviewMode.TUNE_SAMSUNG -> Cat.SAMSUNG
+            PreviewMode.TUNE -> Cat.PERFORMANCE
+            else -> null
+        }
+        appFilter = AppFilter.BLOAT
+        shellMode = ShellMode.SHIZUKU
+        device = DeviceInfo(
+            brand = "samsung",
+            manufacturer = "samsung",
+            model = "SM-S928B",
+            device = "e3q",
+            android = "15",
+            sdk = 35,
+            abi = "arm64-v8a",
+            buildId = "AP3A.240905.015.A2",
+            ramGb = 12,
+            cores = 8,
+            isSamsung = true,
+            isXiaomi = false,
+            isOnePlus = false,
+            isPixel = false
+        )
+        val coreFreqs = listOf(2802, 2802, 2600, 2400, 2000, 1800, 1500, 1200)
+            .mapIndexed { i, mhz -> dev.vanta.tuner.core.CoreFreq(i, (mhz * 0.72f).toInt(), mhz) }
+        stats = Stats(
+            cpu = 34,
+            ramUsed = (5.4 * 1024 * 1024 * 1024).toLong(),
+            ramTotal = (11.2 * 1024 * 1024 * 1024).toLong(),
+            storageUsed = (172.0 * 1024 * 1024 * 1024).toLong(),
+            storageTotal = (256.0 * 1024 * 1024 * 1024).toLong(),
+            battery = 78,
+            charging = false,
+            tempC = 36.4f,
+            cpuTempC = 42.8f,
+            refresh = 120f,
+            netDown = 1_240_000,
+            netUp = 86_000,
+            cores = coreFreqs,
+            thermal = 0,
+            uptime = 183_420_000,
+            currentMa = -420
+        )
+        cpuHistory.clear()
+        listOf(
+            22f, 31f, 27f, 44f, 38f, 52f, 47f, 34f, 29f, 41f, 56f, 48f,
+            33f, 26f, 31f, 45f, 39f, 28f, 24f, 36f, 42f, 51f, 46f, 32f
+        ).forEach { cpuHistory.add(it) }
+        nativeSize = 1440 to 3120
+        currentSize = 1440 to 3120
+        currentDensity = 450
+        refreshRates = listOf(24f, 30f, 60f, 96f, 120f)
+        dnsMode = "hostname"
+        dnsHost = "dns.adguard-dns.com"
+        guardSeconds = 15
+        paper = false
+        pending = null
+        hudRunning = false
+
+        val activeCore = setOf(
+            "anim", "blur", "transparency", "longpress", "multipress", "actlog",
+            "fancyime", "cachedfreezer", "wifips", "netrec", "netscore", "headsup",
+            "samsung_cpu", "samsung_aod", "samsung_battpct", "avrcp", "timeout",
+            "haptics", "notifbadge", "smartreply", "secreport", "senderr", "skiphints",
+            "wifiwake", "adaptnotif", "samsung_gamehome", "samsung_gamesdk"
+        )
+        val activePkg = setOf(
+            "sam_bixby_agent", "sam_bixby_wakeup", "sam_bixby_home", "sam_members",
+            "sam_tips", "sam_themes", "sam_cloud", "sam_pass", "sam_aremoji",
+            "sam_video", "sam_quickshare", "sam_smartswitch"
+        )
+        states = Tweaks.all.associate { t ->
+            val state = when {
+                t.cat == Cat.SAMSUNG ->
+                    if (t.id in activeCore || t.id in activePkg) TweakState.ON else TweakState.OFF
+                t.cat == Cat.XIAOMI || t.cat == Cat.OPLUS || t.cat == Cat.ONEPLUS ||
+                    t.cat == Cat.HONOR || t.cat == Cat.TRANSSION || t.cat == Cat.VIVO ->
+                    TweakState.UNSUPPORTED
+                t.cat == Cat.OTHER && t.pkg != null -> TweakState.UNSUPPORTED
+                t.id in activeCore -> TweakState.ON
+                else -> TweakState.OFF
+            }
+            t.id to state
+        }
+        values = mapOf(
+            "global/window_animation_scale" to "0.5",
+            "global/transition_animation_scale" to "0.5",
+            "global/animator_duration_scale" to "0.5",
+            "secure/long_press_timeout" to "250",
+            "secure/multi_press_timeout" to "250",
+            "global/wifi_power_save" to "0",
+            "global/disable_window_blurs" to "1",
+            "system/aod_mode" to "0",
+            "system/status_bar_show_battery_percent" to "1",
+            "global/bluetooth_avrcp_version" to "1.6",
+            "system/screen_off_timeout" to "60000"
+        )
+        apps = listOf(
+            AppEntry("com.android.chrome", "Chrome", false, false, true),
+            AppEntry("com.google.android.youtube", "YouTube", false, false, true),
+            AppEntry("com.supercell.clashofclans", "Clash of Clans", false, true, true),
+            AppEntry("com.android.settings", "Settings", true, false, true),
+            AppEntry("com.samsung.android.bixby.agent", "Bixby Voice", true, false, false),
+            AppEntry("com.samsung.android.voc", "Samsung Members", true, false, false),
+            AppEntry("com.samsung.android.app.tips", "Samsung Tips", true, false, true),
+            AppEntry("com.miui.analytics", "MIUI Analytics", true, false, false),
+            AppEntry("com.mi.globalbrowser", "Mi Browser", true, false, true),
+            AppEntry("com.oplus.statistics", "OPlus Statistics", true, false, false),
+            AppEntry("com.google.android.apps.tachyon", "Google Meet", true, false, true),
+            AppEntry("com.motorola.motocare", "Moto Care", true, false, false)
+        )
+        shellLines.clear()
+        shellLines.addAll(
+            listOf(
+                "vanta@SM-S928B ~ $ id",
+                "uid=2000(shell) gid=2000(shell) groups=2000(shell),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats),3009(readproc),3011(uhid),3012(readtracefs) context=u:r:shell:s0",
+                "vanta@SM-S928B ~ $ getprop ro.product.model",
+                "SM-S928B",
+                "vanta@SM-S928B ~ $ settings get global cached_apps_freezer",
+                "enabled",
+                "vanta@SM-S928B ~ $ pm list packages -d | head -n 6",
+                "package:com.samsung.android.bixby.agent",
+                "package:com.samsung.android.bixby.wakeup",
+                "package:com.samsung.android.app.spage",
+                "package:com.samsung.android.voc",
+                "package:com.samsung.android.app.tips",
+                "package:com.samsung.android.themestore",
+                "vanta@SM-S928B ~ $"
+            )
+        )
+        toast = null
+        busy = null
+        progress = null
+    }
+
+    companion object {
+        /** When true, the real device polling loop is skipped for JVM screenshots. */
+        @Volatile
+        var previewMode: Boolean = false
+    }
+}

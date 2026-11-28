@@ -1,0 +1,36 @@
+# ---- Gradle / Kotlin ----
+.gradle/
+build/
+**/build/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+
+# ---- Local configuration and signing secrets ----
+local.properties
+keystore.properties
+*.jks
+*.keystore
+keystore/
+
+# ---- Release artifacts ----
+dist/
+*.apk
+*.aab
+*.ap_
+*.apk.idsig
+
+# ---- IDE ----
+.idea/
+*.iml
+.vscode/
+
+# ---- OS noise ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Logs and temporary files ----
+*.log
+*.hprof
+captures/

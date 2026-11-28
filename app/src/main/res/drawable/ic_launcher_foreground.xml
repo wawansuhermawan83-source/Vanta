@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Original VANTA mark: tapered V, vertex node, calibration rail. -->
+    <path
+        android:fillColor="#F4F4F4"
+        android:pathData="M28,28 L40,28 L54,60 L54,70 Z" />
+    <path
+        android:fillColor="#F4F4F4"
+        android:pathData="M80,28 L68,28 L54,60 L54,70 Z" />
+    <path
+        android:fillColor="#F4F4F4"
+        android:pathData="M50,66 L58,66 L58,74 L50,74 Z" />
+    <path
+        android:fillColor="#F4F4F4"
+        android:pathData="M28,84 L80,84 L80,86 L28,86 Z" />
+    <path
+        android:fillColor="#8C8C8C"
+        android:pathData="M28,89 L30,89 L30,92 L28,92 Z M40,89 L42,89 L42,92 L40,92 Z M52,89 L54,89 L54,92 L52,92 Z M64,89 L66,89 L66,92 L64,92 Z M76,89 L78,89 L78,92 L76,92 Z" />
+</vector>

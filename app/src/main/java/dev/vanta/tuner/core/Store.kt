@@ -1,0 +1,181 @@
+package dev.vanta.tuner.core
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Pending(
+    val kind: String,
+    val ids: List<String>,
+    val deadline: Long,
+    val label: String
+) {
+    fun secondsLeft(): Long = ((deadline - System.currentTimeMillis()) / 1000L).coerceAtLeast(0)
+}
+
+data class LogEntry(val time: Long, val text: String, val ok: Boolean)
+
+class Store private constructor(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("vanta_store", Context.MODE_PRIVATE)
+
+    var guardSeconds: Int
+        get() = prefs.getInt("guard_seconds", 15).coerceIn(5, 120)
+        set(v) = prefs.edit().putInt("guard_seconds", v.coerceIn(5, 120)).apply()
+
+    var paper: Boolean
+        get() = prefs.getBoolean("paper", false)
+        set(v) = prefs.edit().putBoolean("paper", v).apply()
+
+    var haptics: Boolean
+        get() = prefs.getBoolean("haptics", true)
+        set(v) = prefs.edit().putBoolean("haptics", v).apply()
+
+    var showTechnical: Boolean
+        get() = prefs.getBoolean("technical", false)
+        set(v) = prefs.edit().putBoolean("technical", v).apply()
+
+    var onboarded: Boolean
+        get() = prefs.getBoolean("onboarded", false)
+        set(v) = prefs.edit().putBoolean("onboarded", v).apply()
+
+    var hudEnabled: Boolean
+        get() = prefs.getBoolean("hud_enabled", false)
+        set(v) = prefs.edit().putBoolean("hud_enabled", v).apply()
+
+    fun tweakState(id: String): String? = prefs.getString("state_$id", null)
+    fun setTweakState(id: String, state: String) = prefs.edit().putString("state_$id", state).apply()
+
+    fun saveOriginals(id: String, values: Map<String, String?>) {
+        val o = JSONObject()
+        values.forEach { (k, v) -> o.put(k, v ?: JSONObject.NULL) }
+        prefs.edit().putString("orig_$id", o.toString()).apply()
+    }
+
+    fun originals(id: String): Map<String, String?> {
+        val raw = prefs.getString("orig_$id", null) ?: return emptyMap()
+        return runCatching {
+            val o = JSONObject(raw)
+            o.keys().asSequence().associateWith { key ->
+                if (o.isNull(key)) null else o.optString(key)
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun clearOriginals(id: String) = prefs.edit().remove("orig_$id").apply()
+
+    fun activeIds(): Set<String> =
+        prefs.all.entries.filter { it.key.startsWith("state_") && it.value == "ON" }
+            .map { it.key.removePrefix("state_") }.toSet()
+
+    fun allStates(): Map<String, String> =
+        prefs.all.entries.filter { it.key.startsWith("state_") }
+            .associate { it.key.removePrefix("state_") to (it.value as? String ?: "OFF") }
+
+    fun setPending(p: Pending) {
+        val o = JSONObject()
+            .put("kind", p.kind)
+            .put("ids", JSONArray(p.ids))
+            .put("deadline", p.deadline)
+            .put("label", p.label)
+        prefs.edit().putString("pending", o.toString()).apply()
+    }
+
+    fun pending(): Pending? {
+        val raw = prefs.getString("pending", null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("ids") ?: JSONArray()
+            val ids = (0 until arr.length()).map { arr.getString(it) }
+            Pending(
+                kind = o.optString("kind", "tweaks"),
+                ids = ids,
+                deadline = o.optLong("deadline", 0L),
+                label = o.optString("label", "Pending change")
+            )
+        }.getOrNull()
+    }
+
+    fun clearPending() = prefs.edit().remove("pending").apply()
+
+    fun addLog(text: String, ok: Boolean) {
+        val arr = runCatching { JSONArray(prefs.getString("log", "[]")) }.getOrElse { JSONArray() }
+        val entry = JSONObject()
+            .put("t", System.currentTimeMillis())
+            .put("x", text.take(500))
+            .put("ok", ok)
+        val next = JSONArray()
+        next.put(entry)
+        for (i in 0 until minOf(arr.length(), 120)) next.put(arr.get(i))
+        prefs.edit().putString("log", next.toString()).apply()
+    }
+
+    fun logs(): List<LogEntry> {
+        val arr = runCatching { JSONArray(prefs.getString("log", "[]")) }.getOrElse { JSONArray() }
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            LogEntry(o.optLong("t"), o.optString("x"), o.optBoolean("ok", true))
+        }
+    }
+
+    fun clearLogs() = prefs.edit().remove("log").apply()
+
+    var lastRefreshPeak: String?
+        get() = prefs.getString("refresh_peak", null)
+        set(v) = prefs.edit().putString("refresh_peak", v).apply()
+
+    var lastRefreshMin: String?
+        get() = prefs.getString("refresh_min", null)
+        set(v) = prefs.edit().putString("refresh_min", v).apply()
+
+    var lastRefreshMode: Int
+        get() = prefs.getInt("refresh_mode", -1)
+        set(v) = prefs.edit().putInt("refresh_mode", v).apply()
+
+    fun hasDisplaySnapshot(): Boolean = prefs.getBoolean("display_snapshot", false)
+
+    fun saveDisplaySnapshot(size: String?, density: Int?) {
+        prefs.edit()
+            .putBoolean("display_snapshot", true)
+            .putString("display_prev_size", size)
+            .putInt("display_prev_density", density ?: -1)
+            .apply()
+    }
+
+    fun displaySnapshot(): Pair<String?, Int?>? {
+        if (!prefs.getBoolean("display_snapshot", false)) return null
+        val density = prefs.getInt("display_prev_density", -1)
+        return prefs.getString("display_prev_size", null) to density.takeIf { it > 0 }
+    }
+
+    fun clearDisplaySnapshot() {
+        prefs.edit()
+            .remove("display_snapshot")
+            .remove("display_prev_size")
+            .remove("display_prev_density")
+            .apply()
+    }
+
+    fun export(): String {
+        val o = JSONObject()
+        o.put("schema", 1)
+        o.put("app", "VANTA")
+        o.put("exported", System.currentTimeMillis())
+        o.put("states", JSONObject(allStates()))
+        val orig = JSONObject()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith("orig_") && v is String) runCatching { orig.put(k.removePrefix("orig_"), JSONObject(v)) }
+        }
+        o.put("originals", orig)
+        return o.toString(2)
+    }
+
+    companion object {
+        @Volatile
+        private var instance: Store? = null
+
+        fun get(context: Context): Store =
+            instance ?: synchronized(this) {
+                instance ?: Store(context).also { instance = it }
+            }
+    }
+}
