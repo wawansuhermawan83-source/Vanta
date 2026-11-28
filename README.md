@@ -2,7 +2,7 @@
   <img src="docs/banner.png" alt="VANTA — Android tuning console">
   <h1>VANTA</h1>
   A free, black-and-white tuning console for the Android settings your ROM hides.<br>
-  322 snapshot-backed tweaks across 15 categories — 240 of them OEM-specific — with deep coverage for Samsung, Xiaomi, OPPO, OnePlus, Honor, Transsion and Vivo.
+  422 snapshot-backed tweaks across 15 categories — 107 performance, 240 OEM-specific — with deep coverage for Samsung, Xiaomi, OPPO, OnePlus, Honor, Transsion and Vivo.
   <br><br>
   <a href="https://github.com/fleurdeur/Vanta/releases"><img src="https://img.shields.io/github/v/release/fleurdeur/Vanta?style=flat-square"></a>
   <a href="https://github.com/fleurdeur/Vanta/releases"><img src="https://img.shields.io/github/downloads/fleurdeur/Vanta/total?style=flat-square"></a>
@@ -20,12 +20,15 @@
 
 ## Features ✨
 
-- **322 tweaks, 15 categories, 240 OEM-specific.** Performance, display, touch, network, battery, privacy, system, plus seven OEM families with their own package and settings modules.
+- **422 tweaks, 15 categories, 240 OEM-specific.** 107 performance entries, including 53 settings keys, 26 ActivityManager flags and 21 reversible package disables, plus seven OEM families with their own package and settings modules.
 - **Snapshot-backed writes.** Every change reads the original value first, writes, then reads it back. If the ROM refuses the write, the snapshot is restored immediately.
 - **A visible guard.** Display size, density and refresh-rate changes start a 15-second countdown. Ignore it and the previous state returns automatically, even if you background the app.
 - **Crash-safe recovery.** Pending changes are recovered on the next launch and after a reboot, so an interrupted write cannot strand your display settings.
 - **One-tap profiles.** Balanced, Performance, Battery, Gaming, Privacy, Low Latency, Thermal Relief, Media and Minimal, each built from reversible steps.
 - **App freezer.** Removes OEM bloat for user 0 with `pm disable-user`, then re-enables the exact package. No app data is deleted.
+- **Settings database editor.** Scans the real `system`, `secure` and `global` tables with `settings list`, shows the deepest keys on the device with curated explanations where verified and honest "inferred/undocumented" labels where not, edits values with `settings put`/`delete`, reads them back, and snapshots/restores whole tables.
+- **Local brain / future sight.** Scores memory pressure, thermal state, storage, CPU and risky tweaks with an additive, fully explained model. Detects opposing tweaks, ranks opportunities from live telemetry, and projects what a tweak or value change would do — with the formula and a confidence label for every number. Runs entirely on-device.
+- **One-shot maintenance actions.** Boost/cache trim, background kill, thermal-state reset, Doze, idle maintenance, battery-stat reset, AOT/dexopt compilation and radio controls.
 - **Live monitor.** CPU load and per-core clocks, RAM, storage, battery temperature, current draw, network throughput, refresh rate and resolution.
 - **A real shell.** Auditable commands with Shizuku or root, quick-command chips, copy, clear and `.sh` execution.
 - **Original instrument-panel artwork.** Every mark, dial, signal trace and calibration strip is drawn from primitives in Compose Canvas. No stock art, no generated patterns.
@@ -48,6 +51,10 @@
   <img src="docs/screenshots/07-settings.png" width="200" alt="Settings and safety">
   <img src="docs/screenshots/08-onboarding.png" width="200" alt="Onboarding">
 </p>
+<p align="center">
+  <img src="docs/screenshots/09-database.png" width="200" alt="Settings database editor">
+  <img src="docs/screenshots/10-brain.png" width="200" alt="Local analysis brain">
+</p>
 
 <p align="center"><sub>These are real renders of the shipping Compose UI (Roborazzi + Robolectric), not mockups.</sub></p>
 
@@ -57,7 +64,7 @@
 
 | Category | Code | Tweaks |
 |---|---:|---:|
-| Performance | `P` | 7 |
+| Performance | `P` | 107 |
 | Display | `D` | 4 |
 | Touch | `T` | 3 |
 | Network | `N` | 16 |
@@ -72,7 +79,7 @@
 | Infinix / Tecno / Itel | `I` | 24 |
 | Vivo / OriginOS | `Y` | 23 |
 | Other OEM (Google, Moto, ASUS, Sony, HMD) | `Z` | 26 |
-| **Total** | | **322** |
+| **Total** | | **422** |
 
 Each OEM module mixes two kinds of entries:
 
@@ -98,6 +105,21 @@ High-risk entries are labelled `HIGH` and require explicit acknowledgement. Ther
 
 ---
 
+## Settings database and future sight
+
+The **Database** tab runs `settings list system`, `settings list secure` and `settings list global` through the same Shizuku/root shell as the rest of VANTA. It shows every key the device actually stores, including vendor-specific keys the catalog has never seen.
+
+- Verified keys get a curated description derived from AOSP's `Settings.Global`, `Settings.Secure` and `Settings.System` constants and the platform services that read them.
+- Unknown keys are labelled **RAW KEY** and get no invented explanation. Keys whose name matches a known topic are labelled **INFERRED**, and the description says explicitly that the inference comes from the name alone.
+- An edit writes with `settings put`, reads the value back, and restores the captured original if the write was rejected. `settings delete` works the same way.
+- **Snapshot** saves all three tables locally; **Restore** writes the captured values back and deletes keys added since. Up to three snapshots are kept, newest first.
+
+The **Brain** tab computes a score from memory pressure, thermal status, free storage, CPU load, temperature and the risk of active tweaks. Every deduction is listed. It flags opposing tweaks (for example sticky battery saver versus forcing saver off) and ranks opportunities using live telemetry rather than a static list.
+
+**Future sight** is a set of deterministic projections, not a language model. For a tweak or a value edit, VANTA shows the modelled before/after metric, the formula it used and a confidence label: `HIGH` for values the shell verifies, `ESTIMATE`/`LOW` for model constants, and `NONE` where no defensible number exists. Nothing is sent off-device and no result is fabricated to look impressive.
+
+---
+
 ## Privacy
 
 - **No INTERNET permission.** VANTA cannot upload anything, because it cannot open a socket.
@@ -109,7 +131,7 @@ High-risk entries are labelled `HIGH` and require explicit acknowledgement. Ther
 
 ## Install
 
-1. Download `VANTA-1.0.0-release.apk` from [Releases](https://github.com/fleurdeur/Vanta/releases).
+1. Download `VANTA-1.1.0-release.apk` from [Releases](https://github.com/fleurdeur/Vanta/releases).
 2. Allow install from unknown sources and install it.
 3. Install **Shizuku** from [GitHub](https://github.com/RikkaApps/Shizuku/releases) or the Play Store.
 4. Start Shizuku:

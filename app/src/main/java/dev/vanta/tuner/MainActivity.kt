@@ -40,9 +40,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import dev.vanta.tuner.core.ShellMode
 import dev.vanta.tuner.ui.BottomBar
+import dev.vanta.tuner.ui.BrainScreen
 import dev.vanta.tuner.ui.BusyBar
 import dev.vanta.tuner.ui.ConfirmDialog
 import dev.vanta.tuner.ui.ConsoleScreen
+import dev.vanta.tuner.ui.DbScreen
 import dev.vanta.tuner.ui.LocalV
 import dev.vanta.tuner.ui.MonitorScreen
 import dev.vanta.tuner.ui.Onboarding
@@ -188,6 +190,8 @@ fun VantaRoot(vm: VantaViewModel) {
                             Tab.APPS -> AppsScreen(vm)
                             Tab.MONITOR -> MonitorScreen(vm)
                             Tab.SHELL -> ShellScreen(vm)
+                            Tab.DB -> DbScreen(vm)
+                            Tab.BRAIN -> BrainScreen(vm)
                         }
                     }
                     StatusStack(vm)

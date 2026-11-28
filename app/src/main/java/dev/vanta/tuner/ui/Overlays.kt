@@ -92,6 +92,7 @@ fun VantaSheets(vm: VantaViewModel) {
                 VSheet.Dns -> DnsSheet(vm)
                 is VSheet.ProfileSheet -> ProfileSheet(vm, sheet.profile)
                 is VSheet.AppSheet -> AppSheet(vm, sheet.app)
+                is VSheet.DbEntrySheet -> DbEntrySheet(vm, sheet.entry)
             }
             Spacer(Modifier.navigationBarsPadding().height(6.dp))
         }
@@ -99,7 +100,7 @@ fun VantaSheets(vm: VantaViewModel) {
 }
 
 @Composable
-private fun SheetHeader(code: String, title: String, onClose: () -> Unit) {
+fun SheetHeader(code: String, title: String, onClose: () -> Unit) {
     val c = LocalV.current
     Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Mono(code, color = c.faint, size = 8.sp, tracking = 1.2.sp)

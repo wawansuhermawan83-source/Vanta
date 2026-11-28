@@ -946,7 +946,7 @@ object Tweaks {
         pkgTweak("oem_sonywhatsnew", "Sony What's New", "Remove the Sony promotions app", Cat.OTHER, 1, 1, "com.sonymobile.whatsnew", SONY)
     )
 
-    val all: List<Tweak> = base + oem
+    val all: List<Tweak> = base + oem + PerfTweaks.list
 
     val byId: Map<String, Tweak> = all.associateBy { it.id }
 
@@ -1024,6 +1024,17 @@ object Tweaks {
             "wifi_off", "Turn Wi-Fi off", "Disable the Wi-Fi radio",
             "Turns Wi-Fi off through the service manager. Re-enable it from Quick Settings when needed.",
             "svc wifi disable", 30_000, 1
+        ),
+        OneShot(
+            "boost", "Boost now", "Trim caches across every app at once",
+            "Runs PackageManager's cache trim with an effectively unlimited quota, so every app gives back its cached files immediately. Accounts, saves and settings are untouched. This is the same operation as Trim all app caches with the largest quota the platform accepts.",
+            "pm trim-caches 999G", 120_000, 1
+        ),
+        OneShot(
+            "thermal_reset", "Reset thermal state", "Clear a stuck throttle latch",
+            "Asks ThermalService to reset its cached throttling state. Some ROMs latch a severe throttle after a hot session and keep it until reboot; this clears that latch. It cannot remove real heat, so let the device cool first.",
+            "cmd thermalservice reset", 30_000, 1,
+            warn = "Only useful on a device that is already cool. Heat itself is not removed."
         )
     )
 

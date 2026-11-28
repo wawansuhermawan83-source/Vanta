@@ -123,3 +123,31 @@ class OnboardingScreenshot {
         rule.onRoot().captureRoboImage("build/screenshots/08-onboarding.png")
     }
 }
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = QUALIFIERS)
+class DatabaseScreenshot {
+    init { ScreenshotActivity.pendingMode = PreviewMode.DB }
+    @get:Rule val rule = createAndroidComposeRule<ScreenshotActivity>()
+
+    @Test
+    fun capture() {
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("build/screenshots/09-database.png")
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = QUALIFIERS)
+class BrainScreenshot {
+    init { ScreenshotActivity.pendingMode = PreviewMode.BRAIN }
+    @get:Rule val rule = createAndroidComposeRule<ScreenshotActivity>()
+
+    @Test
+    fun capture() {
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("build/screenshots/10-brain.png")
+    }
+}

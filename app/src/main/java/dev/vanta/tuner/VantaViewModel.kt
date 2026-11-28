@@ -13,13 +13,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.vanta.tuner.core.Brain
+import dev.vanta.tuner.core.BrainReport
 import dev.vanta.tuner.core.Cat
+import dev.vanta.tuner.core.DbEntry
+import dev.vanta.tuner.core.DbSnapshotMeta
 import dev.vanta.tuner.core.DeviceInfo
 import dev.vanta.tuner.core.DnsPreset
 import dev.vanta.tuner.core.GuardService
 import dev.vanta.tuner.core.LogEntry
 import dev.vanta.tuner.core.OneShot
 import dev.vanta.tuner.core.Profile
+import dev.vanta.tuner.core.Projection
+import dev.vanta.tuner.core.Recommendation
+import dev.vanta.tuner.core.SettingsDb
 import dev.vanta.tuner.core.Shell
 import dev.vanta.tuner.core.ShellMode
 import dev.vanta.tuner.core.Stats
@@ -40,7 +47,9 @@ enum class Tab(val label: String, val index: String) {
     TUNE("TUNE", "02"),
     APPS("APPS", "03"),
     MONITOR("MONITOR", "04"),
-    SHELL("SHELL", "05")
+    SHELL("SHELL", "05"),
+    DB("DATABASE", "06"),
+    BRAIN("BRAIN", "07")
 }
 
 data class AppEntry(
@@ -59,7 +68,7 @@ enum class AppFilter(val label: String) {
 }
 
 /** Screenshot-only states. The real app never uses these. */
-enum class PreviewMode { CONSOLE, TUNE, TUNE_SAMSUNG, APPS, MONITOR, SHELL, SETTINGS, ONBOARDING }
+enum class PreviewMode { CONSOLE, TUNE, TUNE_SAMSUNG, APPS, MONITOR, SHELL, SETTINGS, ONBOARDING, DB, BRAIN }
 
 sealed interface VSheet {
     data object Resolution : VSheet
@@ -68,6 +77,7 @@ sealed interface VSheet {
     data class ProfileSheet(val profile: Profile) : VSheet
     data class AppSheet(val app: AppEntry) : VSheet
     data class TweakSheet(val tweak: Tweak) : VSheet
+    data class DbEntrySheet(val entry: DbEntry) : VSheet
 }
 
 data class ConfirmRequest(
@@ -131,6 +141,25 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
     var dnsMode by mutableStateOf("auto")
     var dnsHost by mutableStateOf("")
     var refreshRates by mutableStateOf(listOf(60f))
+
+    // ---------- settings database ----------
+    private val dbLayer: SettingsDb = SettingsDb.get(store)
+    var dbEntries by mutableStateOf<List<DbEntry>>(emptyList())
+    var dbCounts by mutableStateOf<Map<String, Int>>(emptyMap())
+    var dbError by mutableStateOf<String?>(null)
+    var dbQuery by mutableStateOf("")
+    var dbNs by mutableStateOf("all")
+    var dbDraft by mutableStateOf("")
+    var dbProjections by mutableStateOf<List<Projection>>(emptyList())
+    val dbSnapshots: List<DbSnapshotMeta> get() = dbLayer.snapshots()
+
+    // ---------- local brain ----------
+    var brainReport by mutableStateOf(
+        BrainReport(100, "A · CLEAN", "Not analysed yet", emptyList(), emptyList(), emptyList(), 0f, 100f, 0, 0, 0, 0)
+    )
+    var brainQuery by mutableStateOf("")
+    var brainSelected by mutableStateOf<Tweak?>(null)
+    var brainProjections by mutableStateOf<List<Projection>>(emptyList())
 
     var logVersion by mutableStateOf(0)
     val logs: List<LogEntry> get() { logVersion; return store.logs() }
@@ -263,6 +292,7 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         tab = t
         if (t == Tab.APPS) loadApps()
         if (t == Tab.MONITOR) hudRunning = store.hudEnabled
+        if (t == Tab.BRAIN) analyse()
     }
 
     // ---------- tweak actions ----------
@@ -687,6 +717,179 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    // ---------- settings database ----------
+
+    fun scanDb() {
+        if (shellMode == ShellMode.NONE) {
+            val message = "Start Shizuku or grant root to read the settings tables."
+            dbError = message
+            flash(message)
+            return
+        }
+        viewModelScope.launch {
+            busy = "Scanning settings tables"
+            val res = withContext(Dispatchers.IO) { dbLayer.scan() }
+            busy = null
+            dbEntries = res.entries
+            dbCounts = res.counts
+            dbError = res.error
+            if (res.error == null) flash("Scanned ${res.entries.size} keys across ${res.counts.size} tables.")
+        }
+    }
+
+    fun openDbEntry(entry: DbEntry) {
+        dbDraft = entry.value
+        dbProjections = Brain.whatIfValue(entry, entry.value, stats)
+        sheet = VSheet.DbEntrySheet(entry)
+    }
+
+    fun previewDbValue(entry: DbEntry, next: String) {
+        dbDraft = next
+        dbProjections = Brain.whatIfValue(entry, next, stats)
+    }
+
+    fun requestDbPut(entry: DbEntry) {
+        val value = dbDraft
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Set ${entry.key}",
+            body = "${entry.ns} / ${entry.key}\n${entry.detail}\n\nOld: ${entry.value}\nNew: ${value.ifBlank { "(null)" }}\n\nThe value will be read back and the old value restored if the ROM rejects the write. Snapshot the table first if you are unsure.",
+            command = "settings put ${entry.ns} ${entry.key} '$value'",
+            danger = entry.risk >= 2,
+            label = "SET VALUE",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Writing ${entry.key}"
+                    val res = withContext(Dispatchers.IO) { dbLayer.put(entry.ns, entry.key, value) }
+                    busy = null
+                    flash(
+                        when {
+                            !res.verified -> "Write was not honoured. Original value restored."
+                            res.after == null -> "${entry.key} deleted."
+                            else -> "${entry.key} = ${res.after} · verified."
+                        }
+                    )
+                    sheet = null
+                    scanDb()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestDbDelete(entry: DbEntry) {
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Delete ${entry.key}?",
+            body = "Removes ${entry.ns}/${entry.key} so the platform falls back to its default. The previous value is captured first and restored automatically if the delete is rejected.",
+            command = "settings delete ${entry.ns} ${entry.key}",
+            danger = entry.risk >= 2,
+            label = "DELETE KEY",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Deleting ${entry.key}"
+                    val res = withContext(Dispatchers.IO) { dbLayer.delete(entry.ns, entry.key) }
+                    busy = null
+                    flash(if (res.verified) "${entry.key} deleted." else "Delete was not honoured. Original restored.")
+                    sheet = null
+                    scanDb()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun snapshotDb() {
+        if (dbEntries.isEmpty()) {
+            flash("Scan the tables first.")
+            return
+        }
+        val meta = dbLayer.saveSnapshot("Manual snapshot", dbEntries)
+        flash("Saved ${meta.count} keys. Restore is available at the bottom of the Database tab.")
+    }
+
+    fun requestDbRestore(id: String) {
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Restore full settings snapshot?",
+            body = "Every key in the three tables will be written back to the captured value, and keys added since the snapshot will be deleted. This is a broad change — use the per-key edit for small adjustments.",
+            command = "settings put/delete for every captured key",
+            danger = true,
+            label = "RESTORE TABLES",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Restoring settings snapshot"
+                    val res = withContext(Dispatchers.IO) { dbLayer.restoreSnapshot(id) }
+                    busy = null
+                    flash(if (res.verified) "Snapshot restored: ${res.after}." else "Snapshot restore had failures. Check the log.")
+                    scanDb()
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun deleteDbSnapshot(id: String) {
+        dbLayer.deleteSnapshot(id)
+        flash("Snapshot deleted.")
+    }
+
+    // ---------- local brain ----------
+
+    fun analyse() {
+        brainReport = Brain.analyse(device ?: reader.info(), stats, states, values, dbEntries)
+    }
+
+    fun simulateTweak(t: Tweak) {
+        brainSelected = t
+        brainProjections = Brain.whatIf(t, stats, states, values)
+    }
+
+    fun simulateRecommendation(rec: Recommendation) {
+        brainQuery = rec.title
+        val t = Tweaks.byId[rec.id] ?: Tweaks.byId[rec.id.removePrefix("revert_")]
+        if (t != null) {
+            simulateTweak(t)
+            return
+        }
+        val entry = dbEntries.firstOrNull { it.id == rec.id }
+        if (entry != null) {
+            val next = entry.suggest ?: when {
+                entry.value == "1" && rec.title.contains("Stop") -> "0"
+                entry.value == "0" && rec.title.contains("Enable") -> "1"
+                else -> entry.value
+            }
+            brainSelected = null
+            brainProjections = Brain.whatIfValue(entry, next, stats)
+            dbDraft = next
+            flash("Open the Database tab to apply ${entry.key} = $next.")
+        } else {
+            val action = Tweaks.actions.firstOrNull { it.id == rec.id }
+            if (action != null) {
+                flash("Action ready: ${action.title}. Apply it from the Console.")
+                brainProjections = listOf(
+                    Projection(action.title, "not run", "run now", "action", null, "NONE",
+                        "One-shot actions are verified by their command exit code; no numeric outcome is claimed.")
+                )
+                brainSelected = null
+            } else {
+                flash("No tunable entry matched this recommendation.")
+            }
+        }
+    }
+
     // ---------- HUD ----------
 
     fun startHud() {
@@ -829,6 +1032,8 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
             PreviewMode.APPS -> Tab.APPS
             PreviewMode.MONITOR -> Tab.MONITOR
             PreviewMode.SHELL -> Tab.SHELL
+            PreviewMode.DB -> Tab.DB
+            PreviewMode.BRAIN -> Tab.BRAIN
             PreviewMode.SETTINGS -> Tab.CONSOLE
         }
         settingsOpen = mode == PreviewMode.SETTINGS
@@ -963,6 +1168,42 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
                 "vanta@SM-S928B ~ $"
             )
         )
+        dbEntries = listOf(
+            "system|screen_off_timeout|60000",
+            "system|peak_refresh_rate|120",
+            "system|min_refresh_rate|60",
+            "system|show_touches|0",
+            "system|pointer_location|1",
+            "system|font_scale|1.0",
+            "global|window_animation_scale|0.5",
+            "global|transition_animation_scale|0.5",
+            "global|animator_duration_scale|1.0",
+            "global|low_power|0",
+            "global|cached_apps_freezer|enabled",
+            "global|wifi_scan_always_enabled|1",
+            "global|private_dns_mode|hostname",
+            "global|private_dns_specifier|dns.adguard-dns.com",
+            "global|always_finish_activities|0",
+            "global|debug_layout|1",
+            "global|night_display_activated|0",
+            "secure|long_press_timeout|400",
+            "secure|doze_enabled|1",
+            "secure|spell_checker_enabled|0",
+            "secure|camera_lift_trigger_enabled|1",
+            "secure|samsung_edge_lighting|1"
+        ).mapNotNull { raw ->
+            val p = raw.split('|')
+            runCatching {
+                dev.vanta.tuner.core.DbCatalog.describe(p[0], p[1], p[2])
+            }.getOrNull()
+        }
+        dbCounts = mapOf("system" to 6, "secure" to 5, "global" to 11)
+        dbNs = "all"
+        dbError = null
+        brainReport = Brain.analyse(device!!, stats, states, values, dbEntries)
+        brainSelected = Tweaks.byId["anim"]
+        brainProjections = brainSelected?.let { Brain.whatIf(it, stats, states, values) } ?: emptyList()
+
         toast = null
         busy = null
         progress = null

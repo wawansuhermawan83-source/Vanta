@@ -155,6 +155,48 @@ class Store private constructor(context: Context) {
             .apply()
     }
 
+    // ---------- settings database snapshots ----------
+
+    fun saveDbSnapshot(id: String, label: String, time: Long, data: String) {
+        val arr = runCatching { JSONArray(prefs.getString("db_snapshots", "[]")) }.getOrElse { JSONArray() }
+        val next = JSONArray()
+        next.put(JSONObject().put("id", id).put("label", label).put("time", time).put("data", data))
+        for (i in 0 until minOf(arr.length(), 3)) next.put(arr.get(i))
+        prefs.edit().putString("db_snapshots", next.toString()).apply()
+    }
+
+    fun dbSnapshots(): List<DbSnapshotMeta> {
+        val arr = runCatching { JSONArray(prefs.getString("db_snapshots", "[]")) }.getOrElse { JSONArray() }
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            DbSnapshotMeta(
+                id = o.optString("id"),
+                label = o.optString("label"),
+                time = o.optLong("time"),
+                count = o.optString("data").lineSequence().count()
+            )
+        }
+    }
+
+    fun dbSnapshot(id: String): String? {
+        val arr = runCatching { JSONArray(prefs.getString("db_snapshots", "[]")) }.getOrElse { JSONArray() }
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("id") == id) return o.optString("data")
+        }
+        return null
+    }
+
+    fun deleteDbSnapshot(id: String) {
+        val arr = runCatching { JSONArray(prefs.getString("db_snapshots", "[]")) }.getOrElse { JSONArray() }
+        val next = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("id") != id) next.put(o)
+        }
+        prefs.edit().putString("db_snapshots", next.toString()).apply()
+    }
+
     fun export(): String {
         val o = JSONObject()
         o.put("schema", 1)
