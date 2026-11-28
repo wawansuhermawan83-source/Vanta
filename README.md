@@ -2,7 +2,7 @@
   <img src="docs/banner.png" alt="VANTA — Android tuning console">
   <h1>VANTA</h1>
   A free, black-and-white tuning console for the Android settings your ROM hides.<br>
-  322 snapshot-backed tweaks across 15 categories, with deep coverage for Samsung, Xiaomi, OPPO, OnePlus, Honor, Transsion and Vivo.
+  322 snapshot-backed tweaks across 15 categories — 240 of them OEM-specific — with deep coverage for Samsung, Xiaomi, OPPO, OnePlus, Honor, Transsion and Vivo.
   <br><br>
   <a href="https://github.com/fleurdeur/Vanta/releases"><img src="https://img.shields.io/github/v/release/fleurdeur/Vanta?style=flat-square"></a>
   <a href="https://github.com/fleurdeur/Vanta/releases"><img src="https://img.shields.io/github/downloads/fleurdeur/Vanta/total?style=flat-square"></a>
@@ -20,7 +20,7 @@
 
 ## Features ✨
 
-- **322 tweaks, 15 categories.** Performance, display, touch, network, battery, privacy, system, plus seven OEM families with their own package and settings modules.
+- **322 tweaks, 15 categories, 240 OEM-specific.** Performance, display, touch, network, battery, privacy, system, plus seven OEM families with their own package and settings modules.
 - **Snapshot-backed writes.** Every change reads the original value first, writes, then reads it back. If the ROM refuses the write, the snapshot is restored immediately.
 - **A visible guard.** Display size, density and refresh-rate changes start a 15-second countdown. Ignore it and the previous state returns automatically, even if you background the app.
 - **Crash-safe recovery.** Pending changes are recovered on the next launch and after a reboot, so an interrupted write cannot strand your display settings.
