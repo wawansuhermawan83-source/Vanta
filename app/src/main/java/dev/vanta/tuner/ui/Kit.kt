@@ -1,10 +1,14 @@
 package dev.vanta.tuner.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -51,6 +56,9 @@ import androidx.core.graphics.drawable.toBitmap
 import dev.vanta.tuner.Tab
 import dev.vanta.tuner.core.ShellMode
 
+/** The single shared corner radius. Small enough to keep the instrument-panel feel. */
+val VantaShape = RoundedCornerShape(6.dp)
+
 @Composable
 fun Mono(
     text: String,
@@ -62,6 +70,7 @@ fun Mono(
     maxLines: Int = 1,
     lineHeight: TextUnit = size * 1.45f
 ) {
+    val scale = LocalUiScale.current
     Text(
         text = text,
         modifier = modifier,
@@ -70,10 +79,10 @@ fun Mono(
         overflow = TextOverflow.Ellipsis,
         style = TextStyle(
             fontFamily = FontFamily.Monospace,
-            fontSize = size,
+            fontSize = size * scale.text,
             fontWeight = weight,
             letterSpacing = tracking,
-            lineHeight = lineHeight
+            lineHeight = lineHeight * scale.text
         )
     )
 }
@@ -117,9 +126,10 @@ fun Panel(
     Column(
         modifier
             .fillMaxWidth()
-            .background(c.panel)
-            .border(1.dp, if (selected) c.fg else c.line)
-            .padding(14.dp),
+            .background(c.panel, VantaShape)
+            .border(1.dp, if (selected) c.fg else c.line, VantaShape)
+            .padding(14.dp)
+            .animateContentSize(),
         content = content
     )
 }
@@ -144,12 +154,19 @@ fun VantaButton(
         filled -> c.inverseFg
         else -> c.fg
     }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f)
+    )
     Box(
         modifier
             .height(if (compact) 34.dp else 44.dp)
-            .background(bg, RoundedCornerShape(2.dp))
-            .border(1.dp, if (enabled) (if (filled) c.inverse else c.lineStrong) else c.line, RoundedCornerShape(2.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .background(bg, VantaShape)
+            .border(1.dp, if (enabled) (if (filled) c.inverse else c.lineStrong) else c.line, VantaShape)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -163,8 +180,8 @@ fun VantaChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: M
     Box(
         modifier
             .height(30.dp)
-            .background(if (selected) c.fg else Color.Transparent, RoundedCornerShape(2.dp))
-            .border(1.dp, if (selected) c.fg else c.line, RoundedCornerShape(2.dp))
+            .background(if (selected) c.fg else Color.Transparent, VantaShape)
+            .border(1.dp, if (selected) c.fg else c.line, VantaShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp),
         contentAlignment = Alignment.Center
@@ -185,7 +202,7 @@ fun VantaToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
     Box(
         Modifier
             .size(width = 40.dp, height = 22.dp)
-            .border(1.dp, if (checked) c.fg else c.lineStrong)
+            .border(1.dp, if (checked) c.fg else c.lineStrong, VantaShape)
             .clickable { onChange(!checked) }
             .padding(3.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
@@ -193,8 +210,8 @@ fun VantaToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
         Box(
             Modifier
                 .size(width = 14.dp, height = 14.dp)
-                .background(if (checked) c.fg else Color.Transparent)
-                .border(1.dp, if (checked) c.fg else c.lineStrong)
+                .background(if (checked) c.fg else Color.Transparent, VantaShape)
+                .border(1.dp, if (checked) c.fg else c.lineStrong, VantaShape)
         )
     }
 }
@@ -279,9 +296,9 @@ fun ScreenHeader(index: String, title: String, subtitle: String, right: @Composa
             style = TextStyle(
                 fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.Normal,
-                fontSize = 22.sp,
+                fontSize = 22.sp * LocalUiScale.current.text,
                 letterSpacing = (-0.5).sp,
-                lineHeight = 27.sp
+                lineHeight = 27.sp * LocalUiScale.current.text
             )
         )
     }
@@ -354,7 +371,7 @@ fun TopBar(status: String, online: Boolean, onStatus: () -> Unit, onSettings: ()
             }
             Spacer(Modifier.width(10.dp))
             Box(
-                Modifier.size(32.dp).border(1.dp, c.line).clickable(onClick = onSettings),
+                Modifier.size(32.dp).border(1.dp, c.line, VantaShape).clickable(onClick = onSettings),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Outlined.Settings, "Settings", tint = c.fg, modifier = Modifier.size(15.dp))
@@ -387,12 +404,12 @@ fun BottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
                             .background(if (on) c.fg else Color.Transparent)
                     )
                     Spacer(Modifier.height(7.dp))
-                    Mono(tab.index, color = if (on) c.faint else c.faint.copy(alpha = 0.7f), size = 7.sp, tracking = 1.sp)
+                    Mono(tab.index, color = if (on) c.faint else c.faint.copy(alpha = 0.7f), size = 7.sp * LocalUiScale.current.text, tracking = 1.sp)
                     Spacer(Modifier.height(2.dp))
                     Mono(
                         tab.label,
                         color = if (on) c.fg else c.dim,
-                        size = 8.sp,
+                        size = 8.sp * LocalUiScale.current.text,
                         weight = if (on) FontWeight.Medium else FontWeight.Normal,
                         tracking = 0.9.sp
                     )
@@ -406,7 +423,7 @@ fun BottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
 fun IconSquare(icon: ImageVector, label: String, onClick: () -> Unit) {
     val c = LocalV.current
     Box(
-        Modifier.size(34.dp).border(1.dp, c.line).clickable(onClick = onClick),
+        Modifier.size(34.dp).border(1.dp, c.line, VantaShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, label, tint = c.fg, modifier = Modifier.size(15.dp))
@@ -421,7 +438,7 @@ fun AppIcon(pkg: String, size: Dp = 34.dp) {
         runCatching { pm.getApplicationIcon(pkg).toBitmap(72, 72).asImageBitmap() }.getOrNull()
     }
     Box(
-        Modifier.size(size).border(1.dp, c.line).clip(RoundedCornerShape(2.dp)),
+        Modifier.size(size).border(1.dp, c.line, VantaShape).clip(RoundedCornerShape(2.dp)),
         contentAlignment = Alignment.Center
     ) {
         if (bmp != null) {
@@ -452,7 +469,7 @@ fun EmptyState(title: String, body: String) {
 fun StatusPill(text: String, on: Boolean) {
     val c = LocalV.current
     Row(
-        Modifier.border(1.dp, if (on) c.fg else c.line).padding(horizontal = 7.dp, vertical = 3.dp),
+        Modifier.border(1.dp, if (on) c.fg else c.line, VantaShape).padding(horizontal = 7.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(4.dp).background(if (on) c.fg else c.faint))

@@ -18,7 +18,12 @@ import dev.vanta.tuner.core.BrainReport
 import dev.vanta.tuner.core.Cat
 import dev.vanta.tuner.core.DbEntry
 import dev.vanta.tuner.core.DbSnapshotMeta
+import dev.vanta.tuner.core.AppGameConfig
+import dev.vanta.tuner.core.CommandMode
 import dev.vanta.tuner.core.DeviceInfo
+import dev.vanta.tuner.core.GameReadback
+import dev.vanta.tuner.core.GameStore
+import dev.vanta.tuner.core.GameTools
 import dev.vanta.tuner.core.DnsPreset
 import dev.vanta.tuner.core.GuardService
 import dev.vanta.tuner.core.LogEntry
@@ -34,6 +39,8 @@ import dev.vanta.tuner.core.Store
 import dev.vanta.tuner.core.Tweak
 import dev.vanta.tuner.core.TweakState
 import dev.vanta.tuner.core.Tweaks
+import dev.vanta.tuner.core.UpdateInfo
+import dev.vanta.tuner.core.Updater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -49,7 +56,8 @@ enum class Tab(val label: String, val index: String) {
     MONITOR("MONITOR", "04"),
     SHELL("SHELL", "05"),
     DB("DATABASE", "06"),
-    BRAIN("BRAIN", "07")
+    BRAIN("BRAIN", "07"),
+    GAMES("GAMES", "08")
 }
 
 data class AppEntry(
@@ -68,7 +76,7 @@ enum class AppFilter(val label: String) {
 }
 
 /** Screenshot-only states. The real app never uses these. */
-enum class PreviewMode { CONSOLE, TUNE, TUNE_SAMSUNG, APPS, MONITOR, SHELL, SETTINGS, ONBOARDING, DB, BRAIN }
+enum class PreviewMode { CONSOLE, TUNE, TUNE_SAMSUNG, APPS, MONITOR, SHELL, SETTINGS, ONBOARDING, DB, BRAIN, GAMES }
 
 sealed interface VSheet {
     data object Resolution : VSheet
@@ -161,6 +169,26 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
     var brainSelected by mutableStateOf<Tweak?>(null)
     var brainProjections by mutableStateOf<List<Projection>>(emptyList())
 
+    // ---------- per-app game engine ----------
+    private val games: GameTools = GameStore.get(store)
+    var gameQuery by mutableStateOf("")
+    var gameSelected by mutableStateOf<AppEntry?>(null)
+    var gameConfig by mutableStateOf(AppGameConfig(""))
+    var gameReadback by mutableStateOf(GameReadback("", "", "", "", "", ""))
+    var gameCommandMode by mutableStateOf(
+        if (store.commandMode() == "ALTERNATIVE") CommandMode.ALTERNATIVE else CommandMode.DEFAULT
+    )
+    var gameBusy by mutableStateOf(false)
+    var romValues by mutableStateOf<Map<String, String>>(emptyMap())
+    var romQuery by mutableStateOf("")
+    var romDraftKey by mutableStateOf("global/game_driver_fps_limit")
+    var romDraftValue by mutableStateOf("")
+
+    // ---------- updater ----------
+    var updateInfo by mutableStateOf<UpdateInfo?>(null)
+    var updateProgress by mutableStateOf<Float?>(null)
+    var updateChecking by mutableStateOf(false)
+
     var logVersion by mutableStateOf(0)
     val logs: List<LogEntry> get() { logVersion; return store.logs() }
 
@@ -185,6 +213,13 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
                 pending = store.pending()
                 loadApps()
                 tick()
+            }
+            viewModelScope.launch {
+                Updater.purge(getApplication())
+                if (System.currentTimeMillis() - store.lastUpdateCheck > 12 * 60 * 60 * 1000L) {
+                    delay(3_000)
+                    checkUpdate(false)
+                }
             }
         }
     }
@@ -293,6 +328,7 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         if (t == Tab.APPS) loadApps()
         if (t == Tab.MONITOR) hudRunning = store.hudEnabled
         if (t == Tab.BRAIN) analyse()
+        if (t == Tab.GAMES) { loadApps(); scanRomSettings() }
     }
 
     // ---------- tweak actions ----------
@@ -846,6 +882,148 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         flash("Snapshot deleted.")
     }
 
+    // ---------- per-app game engine ----------
+
+    fun goToGames() {
+        goTo(Tab.GAMES)
+        scanRomSettings()
+    }
+
+    fun selectGame(app: AppEntry) {
+        gameSelected = app
+        gameConfig = store.gameConfig(app.pkg) ?: AppGameConfig(app.pkg, app.label)
+        gameReadback = GameReadback("", "", "", "", "", "")
+        tab = Tab.GAMES
+        if (shellMode != ShellMode.NONE) {
+            viewModelScope.launch {
+                gameBusy = true
+                gameReadback = withContext(Dispatchers.IO) { games.read(app.pkg) }
+                gameBusy = false
+            }
+        }
+    }
+
+    fun changeGameConfig(block: (AppGameConfig) -> AppGameConfig) {
+        gameConfig = block(gameConfig)
+    }
+
+    fun setCommandMode(mode: CommandMode) {
+        gameCommandMode = mode
+        store.commandMode(mode.name)
+        flash("Command mode: ${mode.label}.")
+    }
+
+    fun requestApplyGame() {
+        val cfg = gameConfig
+        if (cfg.pkg.isBlank()) {
+            flash("Pick an app first.")
+            return
+        }
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Apply game config · ${cfg.label}",
+            body = buildString {
+                append("Downscale ${cfg.downscale} · FPS cap ${if (cfg.fps > 0) cfg.fps else "default"} · mode ${cfg.mode}")
+                append(" · renderer ${cfg.backend} · ANGLE ${if (cfg.angle) "on" else "default"}.")
+                append("\n\nPath: ${gameCommandMode.label}. ${gameCommandMode.detail}")
+                append("\n\nThe previous config is read first. If the ROM does not report the new config back, VANTA says so instead of claiming success.")
+                if (cfg.downscale < 1f || cfg.angle) append("\n\nSome games break with a renderer or resolution override. Reset this app to return to defaults.")
+            },
+            command = if (gameCommandMode == CommandMode.DEFAULT)
+                "cmd game reset ${cfg.pkg}\ncmd game downscale ${cfg.downscale} ${cfg.pkg}\ncmd game set --fps ${cfg.fps} ${cfg.pkg}\ncmd game mode ${cfg.mode} ${cfg.pkg}"
+            else "device_config put game_overlay ${cfg.pkg} '${cfg.overlayValue()}'\ncmd game mode ${cfg.mode} ${cfg.pkg}",
+            danger = cfg.downscale < 1f || cfg.angle,
+            label = "APPLY CONFIG",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Applying ${cfg.label} config"
+                    val out = withContext(Dispatchers.IO) { games.apply(cfg, gameCommandMode) }
+                    busy = null
+                    gameReadback = out.readback ?: games.read(cfg.pkg)
+                    flash(out.message)
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestResetGame() {
+        val app = gameSelected ?: return
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Reset ${app.label} game config?",
+            body = "Runs cmd game reset, disables downscale, deletes the game_overlay entry and removes this package from the global ANGLE override. VANTA also forgets its saved config for this app.",
+            command = "cmd game reset ${app.pkg}\ncmd game downscale 0 ${app.pkg}\ndevice_config delete game_overlay ${app.pkg}",
+            danger = false,
+            label = "RESET",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Resetting ${app.label}"
+                    val out = withContext(Dispatchers.IO) { games.reset(app.pkg) }
+                    busy = null
+                    gameReadback = out.readback ?: GameReadback("", "", "", "", "", "")
+                    gameConfig = AppGameConfig(app.pkg, app.label)
+                    flash(out.message)
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun refreshGameReadback() {
+        val app = gameSelected ?: return
+        viewModelScope.launch {
+            gameBusy = true
+            gameReadback = withContext(Dispatchers.IO) { games.read(app.pkg) }
+            gameBusy = false
+            flash(if (gameReadback.hasEvidence) "Live config read back." else "This ROM exposes no active config for ${app.pkg}.")
+        }
+    }
+
+    fun scanRomSettings() {
+        viewModelScope.launch {
+            busy = "Reading ROM settings"
+            val pairs = withContext(Dispatchers.IO) {
+                dev.vanta.tuner.core.GameCatalog.romKeys.map { it.ns + "/" + it.key to games.romValue(it.ns, it.key) }
+            }
+            romValues = pairs.toMap()
+            busy = null
+        }
+    }
+
+    fun applyRomValue(ns: String, key: String, value: String, delete: Boolean) {
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = if (delete) "Delete $key" else "Set $key",
+            body = "Writes $ns/$key through settings ${if (delete) "delete" else "put"} and reads it back. Vendor ROMs may ignore keys they do not implement.",
+            command = if (delete) "settings delete $ns $key" else "settings put $ns $key $value",
+            danger = true,
+            label = if (delete) "DELETE" else "SET",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Writing $key"
+                    val out = withContext(Dispatchers.IO) { games.setRom(ns, key, value, delete) }
+                    busy = null
+                    flash(out.message)
+                    scanRomSettings()
+                    logVersion++
+                }
+            }
+        )
+    }
+
     // ---------- local brain ----------
 
     fun analyse() {
@@ -986,6 +1164,69 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         logVersion++
     }
 
+    // ---------- updater ----------
+
+    fun checkUpdate(manual: Boolean) {
+        if (updateChecking) return
+        viewModelScope.launch {
+            updateChecking = true
+            if (manual) busy = "Checking for updates"
+            val result = runCatching {
+                withContext(Dispatchers.IO) { Updater.check(BuildConfig.VERSION_NAME) }
+            }
+            updateChecking = false
+            if (manual) busy = null
+            val info = result.getOrNull()
+            if (info == null) {
+                if (manual) flash("You are on the latest published version.")
+                store.lastUpdateCheck = System.currentTimeMillis()
+                return@launch
+            }
+            store.lastUpdateCheck = System.currentTimeMillis()
+            if (store.updateDismissedTag != info.tag) updateInfo = info
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = updateInfo ?: return
+        viewModelScope.launch {
+            busy = "Downloading ${info.assetName}"
+            updateProgress = 0f
+            val file = runCatching {
+                withContext(Dispatchers.IO) {
+                    Updater.download(getApplication(), info) { p ->
+                        viewModelScope.launch(Dispatchers.Main) { updateProgress = p }
+                    }
+                }
+            }
+            busy = null
+            updateProgress = null
+            val apk = file.getOrNull()
+            if (apk == null) {
+                flash(file.exceptionOrNull()?.message ?: "Download failed.")
+                return@launch
+            }
+            val intent = Updater.installIntent(getApplication(), apk)
+            if (intent == null) {
+                flash("Downloaded file could not be opened.")
+                return@launch
+            }
+            updateInfo = null
+            flash("Installer opened. The downloaded APK is removed automatically.")
+            runCatching { getApplication<Application>().startActivity(intent) }
+                .onFailure { flash("Could not open the installer. Allow installing unknown apps for VANTA.") }
+            viewModelScope.launch {
+                delay(90_000)
+                withContext(Dispatchers.IO) { Updater.purge(getApplication()) }
+            }
+        }
+    }
+
+    fun dismissUpdate() {
+        updateInfo?.let { store.updateDismissedTag = it.tag }
+        updateInfo = null
+    }
+
     fun requestOpenShizuku() {
         val ctx = getApplication<Application>()
         val pm = ctx.packageManager
@@ -1006,8 +1247,11 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onShizukuResult(granted: Boolean) {
         if (granted) {
-            flash("Shizuku granted.")
+            flash("Shizuku granted. Console online.")
             refreshShell()
+            settingsOpen = false
+            sheet = null
+            goTo(Tab.CONSOLE)
         } else {
             flash("Shizuku permission denied.")
         }
@@ -1034,6 +1278,7 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
             PreviewMode.SHELL -> Tab.SHELL
             PreviewMode.DB -> Tab.DB
             PreviewMode.BRAIN -> Tab.BRAIN
+            PreviewMode.GAMES -> Tab.GAMES
             PreviewMode.SETTINGS -> Tab.CONSOLE
         }
         settingsOpen = mode == PreviewMode.SETTINGS
@@ -1203,6 +1448,32 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         brainReport = Brain.analyse(device!!, stats, states, values, dbEntries)
         brainSelected = Tweaks.byId["anim"]
         brainProjections = brainSelected?.let { Brain.whatIf(it, stats, states, values) } ?: emptyList()
+
+        gameSelected = apps.firstOrNull { it.game } ?: apps.firstOrNull()
+        gameConfig = AppGameConfig(
+            pkg = "com.supercell.clashofclans",
+            label = "Clash of Clans",
+            downscale = 0.75f,
+            fps = 90,
+            mode = 1,
+            backend = "vulkan",
+            angle = false,
+            extras = mapOf("touchRate" to "240")
+        )
+        gameReadback = GameReadback(
+            "downscale=0.75,frame_rate=90,rendering=vulkan",
+            "available game modes: [1, 2, 3]",
+            "downscale=0.75,frame_rate=90,rendering=vulkan,angle=0",
+            "GamePackage: com.supercell.clashofclans", "", ""
+        )
+        romValues = mapOf(
+            "global/game_driver_fps_limit" to "90",
+            "global/game_default_frame_rate" to "60",
+            "global/game_refresh_rate" to "120",
+            "global/angle_gl_driver_selection_pkgs" to "null",
+            "secure/game_overlay" to "null",
+            "system/touch_latency" to "1"
+        )
 
         toast = null
         busy = null

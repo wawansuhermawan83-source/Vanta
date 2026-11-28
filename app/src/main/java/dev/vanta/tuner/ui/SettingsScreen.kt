@@ -61,7 +61,7 @@ fun SettingsScreen(vm: VantaViewModel, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                Modifier.border(1.dp, c.line).clickable(onClick = onBack).padding(horizontal = 10.dp, vertical = 7.dp)
+                Modifier.border(1.dp, c.line, VantaShape).clickable(onClick = onBack).padding(horizontal = 10.dp, vertical = 7.dp)
             ) { Mono("← BACK", color = c.fg, size = 8.sp, tracking = 1.sp) }
             Spacer(Modifier.width(12.dp))
             Mono("SETTINGS", color = c.fg, size = 10.sp, weight = FontWeight.Medium, tracking = 1.8.sp)
@@ -144,6 +144,10 @@ fun SettingsScreen(vm: VantaViewModel, onBack: () -> Unit) {
                     .onFailure { vm.flash("No app available to share the profile.") }
             }
             ActionRow("IMPORT PROFILE", "Match a previously exported set of states.") { importOpen = true }
+            ActionRow(
+                "CHECK FOR UPDATE",
+                "Reads the latest GitHub Release. Downloading and installing the signed APK is opt-in; the file is deleted afterwards."
+            ) { vm.checkUpdate(true) }
             ActionRow("CLEAR ACTIVITY LOG", "Delete the local history. Snapshots are not affected.") {
                 vm.clearLogs()
                 vm.flash("Activity log cleared.")
@@ -196,13 +200,13 @@ fun SettingsScreen(vm: VantaViewModel, onBack: () -> Unit) {
     if (importOpen) {
         Dialog(onDismissRequest = { importOpen = false }) {
             Column(
-                Modifier.fillMaxWidth().background(c.bg).border(1.dp, c.lineStrong).padding(16.dp)
+                Modifier.fillMaxWidth().background(c.bg).border(1.dp, c.lineStrong, VantaShape).padding(16.dp)
             ) {
                 Mono("IMPORT PROFILE", color = c.fg, size = 10.sp, weight = FontWeight.Medium, tracking = 1.4.sp)
                 Spacer(Modifier.height(6.dp))
                 Text("Paste a VANTA JSON export. States are matched; current values are snapshotted first.", color = c.dim, style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp))
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(160.dp).border(1.dp, c.line).padding(8.dp)) {
+                Box(Modifier.fillMaxWidth().height(160.dp).border(1.dp, c.line, VantaShape).padding(8.dp)) {
                     BasicTextField(
                         value = importText,
                         onValueChange = { importText = it },

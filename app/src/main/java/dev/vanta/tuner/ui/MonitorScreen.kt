@@ -48,7 +48,7 @@ fun MonitorScreen(vm: VantaViewModel) {
                 right = { StatusPill("1 SEC", true) }
             )
             Column(
-                Modifier.fillMaxWidth().background(c.panel).border(1.dp, c.line).padding(12.dp)
+                Modifier.fillMaxWidth().background(c.panel).border(1.dp, c.line, VantaShape).padding(12.dp)
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Mono("CPU LOAD", color = c.faint, size = 8.sp, tracking = 1.4.sp)
@@ -92,7 +92,7 @@ fun MonitorScreen(vm: VantaViewModel) {
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(Modifier.fillMaxWidth()) {
-                    Mono("60s WINDOW", color = c.faint, size = 7.sp)
+                    Mono("60s WINDOW · ${s.cpuSource.uppercase()}", color = c.faint, size = 7.sp)
                     Spacer(Modifier.weight(1f))
                     Mono("NOW · ${cpu}%", color = c.dim, size = 7.sp)
                 }
@@ -110,21 +110,26 @@ fun MonitorScreen(vm: VantaViewModel) {
                 Box(Modifier.width(1.dp).height(150.dp).background(c.line))
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    StatCell("THERMAL", thermalLabel(s.thermal), "", "STATUS ${s.thermal} / 6")
+                    StatCell(
+                        "THERMAL",
+                        s.thermalC?.let { String.format(Locale.US, "%.1f", it) } ?: thermalLabel(s.thermal),
+                        if (s.thermalC != null) "°C" else "",
+                        "STATUS ${s.thermal} / 6 · ${thermalLabel(s.thermal)}"
+                    )
                     Hairline()
                     StatCell("UPTIME", uptime(s.uptime), "", "SINCE LAST BOOT")
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f).border(1.dp, c.line).padding(9.dp)) {
+                Box(Modifier.weight(1f).border(1.dp, c.line, VantaShape).padding(9.dp)) {
                     Column {
                         Mono("NETWORK", color = c.faint, size = 7.sp, tracking = 1.2.sp)
                         Spacer(Modifier.height(4.dp))
-                        Mono("↓ ${s.netDown / 1024} KB/s", color = c.fg, size = 9.sp)
-                        Mono("↑ ${s.netUp / 1024} KB/s", color = c.dim, size = 9.sp)
+                        Mono("↓ ${fmtSpeed(s.netDown)}", color = c.fg, size = 9.sp)
+                        Mono("↑ ${fmtSpeed(s.netUp)}", color = c.dim, size = 9.sp)
                     }
                 }
-                Box(Modifier.weight(1f).border(1.dp, c.line).padding(9.dp)) {
+                Box(Modifier.weight(1f).border(1.dp, c.line, VantaShape).padding(9.dp)) {
                     Column {
                         Mono("DISPLAY", color = c.faint, size = 7.sp, tracking = 1.2.sp)
                         Spacer(Modifier.height(4.dp))
@@ -196,6 +201,15 @@ fun MonitorScreen(vm: VantaViewModel) {
             KV("RAM", "${info?.ramGb ?: 0} GB")
             KV("CORES", "${info?.cores ?: 0}")
             KV("BUILD", info?.buildId ?: "—")
+            KV("PRODUCT", info?.product?.takeIf { it.isNotBlank() } ?: "—")
+            KV("BOARD", info?.board?.takeIf { it.isNotBlank() } ?: "—")
+            KV("SOC", info?.soc ?: "—")
+            KV("BOOTLOADER", info?.bootloader?.takeIf { it.isNotBlank() } ?: "—")
+            KV("PATCH", info?.patch ?: "—")
+            KV("PANEL", "${info?.panelWidth ?: 0}×${info?.panelHeight ?: 0} @ ${info?.densityDpi ?: 0} dpi")
+            KV("TREBLE", info?.props?.get("ro.treble.enabled") ?: "—")
+            KV("VNDK", info?.props?.get("ro.vndk.version") ?: "—")
+            KV("ABIS", info?.abis?.joinToString(" · ") ?: "—")
             KV("SHELL", vm.shellMode.label)
         }
     }
@@ -210,6 +224,12 @@ private fun thermalLabel(v: Int): String = when (v) {
     5 -> "EMERGENCY"
     6 -> "SHUTDOWN"
     else -> "UNKNOWN"
+}
+
+private fun fmtSpeed(bytesPerSecond: Long): String = when {
+    bytesPerSecond < 1024 -> "$bytesPerSecond B/s"
+    bytesPerSecond < 1024 * 1024 -> String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1024.0)
+    else -> String.format(Locale.US, "%.1f MB/s", bytesPerSecond / 1024.0 / 1024.0)
 }
 
 private fun uptime(ms: Long): String {

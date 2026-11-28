@@ -141,6 +141,20 @@ class DatabaseScreenshot {
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = QUALIFIERS)
+class GamesScreenshot {
+    init { ScreenshotActivity.pendingMode = PreviewMode.GAMES }
+    @get:Rule val rule = createAndroidComposeRule<ScreenshotActivity>()
+
+    @Test
+    fun capture() {
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("build/screenshots/11-games.png")
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = QUALIFIERS)
 class BrainScreenshot {
     init { ScreenshotActivity.pendingMode = PreviewMode.BRAIN }
     @get:Rule val rule = createAndroidComposeRule<ScreenshotActivity>()

@@ -78,7 +78,7 @@ fun ConsoleScreen(vm: VantaViewModel) {
                 Modifier
                     .fillMaxWidth()
                     .background(c.panel)
-                    .border(1.dp, c.line)
+                    .border(1.dp, c.line, VantaShape)
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -116,7 +116,7 @@ fun ConsoleScreen(vm: VantaViewModel) {
                 Modifier
                     .fillMaxWidth()
                     .background(c.panel)
-                    .border(1.dp, c.line)
+                    .border(1.dp, c.line, VantaShape)
                     .padding(14.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
@@ -280,7 +280,7 @@ fun ConsoleScreen(vm: VantaViewModel) {
 private fun MetricMini(text: String, modifier: Modifier = Modifier) {
     val c = LocalV.current
     Box(
-        modifier.border(1.dp, c.line).padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier.border(1.dp, c.line, VantaShape).padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         Mono(text, color = c.dim, size = 8.sp, tracking = 0.6.sp)
@@ -298,7 +298,7 @@ private fun ProfileCard(
         modifier
             .height(92.dp)
             .background(c.panel)
-            .border(1.dp, c.line)
+            .border(1.dp, c.line, VantaShape)
             .clickable(onClick = onClick)
             .padding(11.dp)
     ) {

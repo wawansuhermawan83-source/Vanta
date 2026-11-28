@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.view.WindowManager
 import java.io.File
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class CoreFreq(val index: Int, val curMhz: Int?, val maxMhz: Int?)
 
@@ -32,7 +33,18 @@ data class DeviceInfo(
     val isSamsung: Boolean,
     val isXiaomi: Boolean,
     val isOnePlus: Boolean,
-    val isPixel: Boolean
+    val isPixel: Boolean,
+    val product: String = "",
+    val board: String = "",
+    val hardware: String = "",
+    val bootloader: String = "",
+    val soc: String = "",
+    val patch: String = "",
+    val abis: List<String> = emptyList(),
+    val props: Map<String, String> = emptyMap(),
+    val panelWidth: Int = 0,
+    val panelHeight: Int = 0,
+    val densityDpi: Int = 0
 )
 
 data class Stats(
@@ -51,7 +63,9 @@ data class Stats(
     val cores: List<CoreFreq> = emptyList(),
     val thermal: Int = 0,
     val uptime: Long = 0,
-    val currentMa: Int = 0
+    val currentMa: Int = 0,
+    val thermalC: Float? = null,
+    val cpuSource: String = "proc"
 )
 
 class DeviceReader(private val context: Context) {
@@ -62,6 +76,29 @@ class DeviceReader(private val context: Context) {
     private var prevNetTime = 0L
     private var cpuZone: String? = null
     private var zonesScanned = false
+    private var smoothCpu = -1f
+
+    private val propGet: (String) -> String? by lazy {
+        runCatching {
+            val cls = Class.forName("android.os.SystemProperties")
+            val m = cls.getDeclaredMethod("get", String::class.java)
+            m.isAccessible = true
+            { key: String -> runCatching { m.invoke(null, key) as? String }.getOrNull() }
+        }.getOrElse { { _: String -> null } }
+    }
+
+    private val deepProps: Map<String, String> by lazy {
+        val keys = listOf(
+            "ro.product.name", "ro.product.board", "ro.product.cpu.abi", "ro.product.cpu.abilist",
+            "ro.board.platform", "ro.hardware", "ro.hardware.chipname", "ro.soc.model", "ro.soc.manufacturer",
+            "ro.bootloader", "ro.boot.hardware", "ro.boot.mode", "ro.build.type", "ro.build.tags",
+            "ro.build.version.security_patch", "ro.build.version.base_os", "ro.build.display.id",
+            "ro.treble.enabled", "ro.vndk.version", "persist.sys.root_status", "init.svc.adbd",
+            "ro.kernel.qemu", "gsm.sim.operator.alpha", "gsm.network.type", "wifi.interface"
+        )
+        keys.associateWith { k -> propGet(k)?.takeIf { it.isNotBlank() } ?: "" }
+            .filterValues { it.isNotEmpty() }
+    }
 
     fun info(): DeviceInfo {
         val act = context.getSystemService(ActivityManager::class.java)
@@ -82,7 +119,18 @@ class DeviceReader(private val context: Context) {
             isSamsung = brand.contains("samsung") || man.contains("samsung"),
             isXiaomi = brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") || man.contains("xiaomi"),
             isOnePlus = brand.contains("oneplus") || man.contains("oneplus") || brand.contains("oppo") || brand.contains("realme"),
-            isPixel = man.contains("google")
+            isPixel = man.contains("google"),
+            product = Build.PRODUCT.orEmpty(),
+            board = Build.BOARD.orEmpty(),
+            hardware = deepProps["ro.hardware"] ?: Build.HARDWARE.orEmpty(),
+            bootloader = deepProps["ro.bootloader"] ?: Build.BOOTLOADER.orEmpty(),
+            soc = deepProps["ro.soc.model"] ?: deepProps["ro.hardware.chipname"] ?: deepProps["ro.board.platform"] ?: "unknown",
+            patch = deepProps["ro.build.version.security_patch"] ?: "unknown",
+            abis = Build.SUPPORTED_ABIS.toList(),
+            props = deepProps,
+            panelWidth = currentSize().first,
+            panelHeight = currentSize().second,
+            densityDpi = context.resources.displayMetrics.densityDpi
         )
     }
 
@@ -112,7 +160,9 @@ class DeviceReader(private val context: Context) {
             cores = coreFreqs(),
             thermal = if (Build.VERSION.SDK_INT >= 29) pm?.currentThermalStatus ?: 0 else 0,
             uptime = SystemClock.elapsedRealtime(),
-            currentMa = (batteryManager()?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0) / 1000
+            currentMa = (batteryManager()?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0) / 1000,
+            thermalC = cpuTemp() ?: hottestZone(),
+            cpuSource = if (smoothCpu >= 0f) "smoothed /proc/stat" else "unavailable"
         )
     }
 
@@ -131,18 +181,64 @@ class DeviceReader(private val context: Context) {
     }
 
     private fun cpuLoad(): Int {
-        val line = runCatching { File("/proc/stat").readLines().first { it.startsWith("cpu ") } }
-            .getOrNull() ?: return 0
-        val parts = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
-        if (parts.size < 4) return 0
-        val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
-        val total = parts.sum()
-        val dTotal = total - prevTotal
-        val dIdle = idle - prevIdle
-        prevTotal = total
-        prevIdle = idle
-        if (dTotal <= 0) return 0
-        return (((dTotal - dIdle) * 100.0) / dTotal).toInt().coerceIn(0, 100)
+        val line = runCatching { File("/proc/stat").readLines().first { it.startsWith("cpu ") } }.getOrNull()
+        val instant = if (line != null) {
+            val parts = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+            if (parts.size >= 4) {
+                val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
+                val total = parts.sum()
+                val dTotal = total - prevTotal
+                val dIdle = idle - prevIdle
+                prevTotal = total
+                prevIdle = idle
+                if (dTotal > 0) (((dTotal - dIdle) * 100.0) / dTotal).toInt().coerceIn(0, 100)
+                else null
+            } else null
+        } else null
+        val fallback = instant ?: runCatching {
+            val load = File("/proc/loadavg").readText().trim().split(Regex("\\s+"))
+                .firstOrNull()?.toFloatOrNull() ?: 0f
+            (load * 100f / max(1, Runtime.getRuntime().availableProcessors())).toInt().coerceIn(0, 100)
+        }.getOrDefault(0)
+        // Exponential smoothing stops the readout jumping between 0 and 100
+        // on a single-sample delta, which is the usual cause of a flat or
+        // flickering CPU number.
+        smoothCpu = if (smoothCpu < 0f) fallback.toFloat()
+                    else smoothCpu * 0.62f + fallback * 0.38f
+        return smoothCpu.roundToInt().coerceIn(0, 100)
+    }
+
+    private fun hottestZone(): Float? {
+        val candidates = runCatching {
+            File("/sys/class/thermal").listFiles().orEmpty().mapNotNull { dir ->
+                readLong("${dir.absolutePath}/temp")?.let { raw ->
+                    val c = if (raw > 1000) raw / 1000f else raw.toFloat()
+                    if (c in 1f..120f) c else null
+                }
+            }
+        }.getOrDefault(emptyList())
+        return candidates.maxOrNull()
+    }
+
+    private fun netBytes(): Pair<Long, Long> {
+        var rx = 0L
+        var tx = 0L
+        runCatching {
+            File("/proc/net/dev").readLines().drop(2).forEach { line ->
+                val parts = line.split(':')
+                if (parts.size != 2 || parts[0].trim() == "lo") return@forEach
+                val fields = parts[1].trim().split(Regex("\\s+"))
+                if (fields.size >= 9) {
+                    rx += fields[0].toLongOrNull() ?: 0L
+                    tx += fields[8].toLongOrNull() ?: 0L
+                }
+            }
+        }
+        if (rx == 0L && tx == 0L) {
+            rx = TrafficStats.getTotalRxBytes().coerceAtLeast(0)
+            tx = TrafficStats.getTotalTxBytes().coerceAtLeast(0)
+        }
+        return rx to tx
     }
 
     private fun coreFreqs(): List<CoreFreq> = (0 until Runtime.getRuntime().availableProcessors()).map { i ->
@@ -177,8 +273,7 @@ class DeviceReader(private val context: Context) {
     }
 
     private fun network(): Pair<Long, Long> {
-        val rx = TrafficStats.getTotalRxBytes()
-        val tx = TrafficStats.getTotalTxBytes()
+        val (rx, tx) = netBytes()
         val now = SystemClock.elapsedRealtime()
         if (prevRx < 0 || now <= prevNetTime) {
             prevRx = rx
@@ -187,6 +282,7 @@ class DeviceReader(private val context: Context) {
             return 0L to 0L
         }
         val dt = max(1L, now - prevNetTime)
+        // Bytes per second, measured over the real polling interval.
         val down = ((rx - prevRx) * 1000 / dt).coerceAtLeast(0)
         val up = ((tx - prevTx) * 1000 / dt).coerceAtLeast(0)
         prevRx = rx

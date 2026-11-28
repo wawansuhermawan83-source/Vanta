@@ -1,5 +1,10 @@
 package dev.vanta.tuner.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -107,7 +112,7 @@ fun SheetHeader(code: String, title: String, onClose: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         Mono(title, color = c.dim, size = 8.sp, tracking = 1.6.sp)
         Spacer(Modifier.weight(1f))
-        Box(Modifier.border(1.dp, c.line).clickable(onClick = onClose).padding(horizontal = 8.dp, vertical = 5.dp)) {
+        Box(Modifier.border(1.dp, c.line, VantaShape).clickable(onClick = onClose).padding(horizontal = 8.dp, vertical = 5.dp)) {
             Mono("CLOSE", color = c.fg, size = 8.sp)
         }
     }
@@ -135,7 +140,7 @@ private fun SheetTitle(text: String) {
 private fun CommandBlock(text: String) {
     val c = LocalV.current
     Column(
-        Modifier.fillMaxWidth().background(c.bg).border(1.dp, c.line).padding(10.dp)
+        Modifier.fillMaxWidth().background(c.bg).border(1.dp, c.line, VantaShape).padding(10.dp)
     ) {
         text.lines().forEach { line ->
             Text(
@@ -198,7 +203,7 @@ private fun TweakSheet(vm: VantaViewModel, t: Tweak) {
     if (t.brands.isNotEmpty()) KV("OEM", t.brands.joinToString(", ").uppercase())
     if (t.warn != null) {
         Spacer(Modifier.height(10.dp))
-        Column(Modifier.fillMaxWidth().border(1.dp, c.lineStrong).padding(10.dp)) {
+        Column(Modifier.fillMaxWidth().border(1.dp, c.lineStrong, VantaShape).padding(10.dp)) {
             Mono("CAUTION", color = c.fg, size = 8.sp, weight = FontWeight.Medium, tracking = 1.2.sp)
             Spacer(Modifier.height(4.dp))
             Text(t.warn, color = c.dim, style = TextStyle(fontSize = 11.5.sp, lineHeight = 16.sp))
@@ -357,7 +362,7 @@ private fun DnsSheet(vm: VantaViewModel) {
     Spacer(Modifier.height(10.dp))
     Mono("CUSTOM HOSTNAME (OPTIONAL)", color = c.faint, size = 8.sp, tracking = 1.2.sp)
     Spacer(Modifier.height(6.dp))
-    Box(Modifier.fillMaxWidth().border(1.dp, c.line).padding(10.dp)) {
+    Box(Modifier.fillMaxWidth().border(1.dp, c.line, VantaShape).padding(10.dp)) {
         if (custom.isEmpty()) Mono("dns.example.com", color = c.faint, size = 9.sp)
         BasicTextField(
             value = custom,
@@ -485,7 +490,7 @@ fun ConfirmDialog(vm: VantaViewModel) {
             Modifier
                 .fillMaxWidth()
                 .background(c.bg)
-                .border(1.dp, c.lineStrong)
+                .border(1.dp, c.lineStrong, VantaShape)
                 .padding(16.dp)
         ) {
             Mono(if (req.danger) "HIGH RISK / CONFIRM" else "CONFIRM", color = c.faint, size = 8.sp, tracking = 1.4.sp)
@@ -655,41 +660,54 @@ fun PendingBar(vm: VantaViewModel) {
 
 @Composable
 fun ToastBar(vm: VantaViewModel) {
-    val msg = vm.toast ?: return
     val c = LocalV.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(c.inverse)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
+    AnimatedVisibility(
+        visible = vm.toast != null,
+        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
     ) {
-        Mono("VANTA", color = c.inverseFg, size = 7.sp, tracking = 1.2.sp)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            msg,
-            color = c.inverseFg,
-            style = TextStyle(fontSize = 11.sp, lineHeight = 15.sp),
-            modifier = Modifier.weight(1f)
-        )
+        val msg = vm.toast ?: return@AnimatedVisibility
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(c.inverse, VantaShape)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Mono("VANTA", color = c.inverseFg, size = 7.sp, tracking = 1.2.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                msg,
+                color = c.inverseFg,
+                style = TextStyle(fontSize = 11.sp, lineHeight = 15.sp),
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
 @Composable
 fun BusyBar(vm: VantaViewModel) {
-    val busy = vm.busy ?: return
     val c = LocalV.current
-    Column(Modifier.fillMaxWidth().background(c.panel).border(1.dp, c.line).padding(horizontal = 12.dp, vertical = 7.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Mono("RUNNING", color = c.fg, size = 8.sp, weight = FontWeight.Medium, tracking = 1.2.sp)
-            Spacer(Modifier.width(8.dp))
-            Text(busy, color = c.dim, style = TextStyle(fontSize = 10.sp), modifier = Modifier.weight(1f), maxLines = 1)
-            if (vm.progress != null) {
-                Mono(vm.progress ?: "", color = c.faint, size = 7.sp, maxLines = 1)
+    AnimatedVisibility(
+        visible = vm.busy != null,
+        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+    ) {
+        val busy = vm.busy ?: return@AnimatedVisibility
+        Column(
+            Modifier.fillMaxWidth().background(c.panel, VantaShape)
+                .border(1.dp, c.line, VantaShape).padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Mono("RUNNING", color = c.fg, size = 8.sp, weight = FontWeight.Medium, tracking = 1.2.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(busy, color = c.dim, style = TextStyle(fontSize = 10.sp), modifier = Modifier.weight(1f), maxLines = 1)
+                if (vm.progress != null) Mono(vm.progress ?: "", color = c.faint, size = 7.sp, maxLines = 1)
             }
+            Spacer(Modifier.height(6.dp))
+            ProgressLine(0.45f)
         }
-        Spacer(Modifier.height(6.dp))
-        ProgressLine(0.45f)
     }
 }
 

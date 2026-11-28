@@ -92,7 +92,7 @@ fun ShellScreen(vm: VantaViewModel) {
                 .weight(1f)
                 .fillMaxWidth()
                 .background(c.panel)
-                .border(1.dp, c.line)
+                .border(1.dp, c.line, VantaShape)
         ) {
             if (vm.shellLines.isEmpty()) {
                 Column(Modifier.padding(12.dp)) {
@@ -153,7 +153,7 @@ fun ShellScreen(vm: VantaViewModel) {
         Spacer(Modifier.height(8.dp))
 
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f).border(1.dp, c.line).padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Box(Modifier.weight(1f).border(1.dp, c.line, VantaShape).padding(horizontal = 10.dp, vertical = 8.dp)) {
                 if (vm.shellInput.isEmpty()) {
                     Mono("shell command…", color = c.faint, size = 9.sp)
                 }

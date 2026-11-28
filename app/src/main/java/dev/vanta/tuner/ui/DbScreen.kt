@@ -200,7 +200,7 @@ fun DbEntrySheet(vm: VantaViewModel, entry: DbEntry) {
         Modifier
             .fillMaxWidth()
             .background(c.bg)
-            .border(1.dp, c.lineStrong)
+            .border(1.dp, c.lineStrong, VantaShape)
             .padding(12.dp)
     ) {
         if (vm.dbDraft.isEmpty()) Mono("(empty = null)", color = c.faint, size = 11.sp)
@@ -248,7 +248,7 @@ fun DbEntrySheet(vm: VantaViewModel, entry: DbEntry) {
 fun ProjectionRows(projections: List<Projection>) {
     val c = LocalV.current
     if (projections.isEmpty()) return
-    Column(Modifier.fillMaxWidth().background(c.panel).border(1.dp, c.line).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().background(c.panel).border(1.dp, c.line, VantaShape).padding(12.dp)) {
         Mono("FUTURE SIGHT · MODELLED OUTCOME", color = c.fg, size = 8.sp, weight = FontWeight.Medium, tracking = 1.2.sp)
         Spacer(Modifier.height(10.dp))
         projections.forEach { p ->

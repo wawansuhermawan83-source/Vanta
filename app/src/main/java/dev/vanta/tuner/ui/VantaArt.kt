@@ -1,7 +1,14 @@
 package dev.vanta.tuner.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -13,6 +20,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
+import dev.vanta.tuner.VantaViewModel
 
 /**
  * Original VANTA artwork. Everything here is drawn from primitives in the
@@ -90,8 +98,21 @@ fun VantaMark(
 fun SignalTrace(
     modifier: Modifier = Modifier,
     phase: Float = 0f,
+    animate: Boolean = true,
     tint: Color = LocalV.current.fg
 ) {
+    val transition = rememberInfiniteTransition()
+    val drift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        )
+    )
+    // The screen-shot host freezes motion so generated PNGs stay byte-stable.
+    val livePhase = if (animate && !VantaViewModel.previewMode) phase + drift else phase
+    val pulse = if (animate && !VantaViewModel.previewMode) 0.92f + 0.16f * drift else 1f
     Canvas(modifier) {
         val w = size.width
         val h = size.height
@@ -113,9 +134,9 @@ fun SignalTrace(
             val t = i / steps.toFloat()
             val x = t * w
             val envelope = exp(-2.4f * t)
-            val wave = sin((t * 7.2f + phase) * 2f * PI.toFloat()) * envelope
+            val wave = sin((t * 7.2f + livePhase) * 2f * PI.toFloat()) * envelope
             val notch = if (t in 0.16f..0.19f) -0.85f else 0f
-            val y = mid - (wave * 0.34f + notch * 0.42f) * h
+            val y = mid - (wave * 0.34f * pulse + notch * 0.42f) * h
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawPath(

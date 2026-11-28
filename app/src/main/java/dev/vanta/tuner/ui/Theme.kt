@@ -66,6 +66,10 @@ val Paper = VColors(
 
 val LocalV = staticCompositionLocalOf { Noir }
 
+/** Derived from the real display so the same Compose tree fits phones and tablets. */
+data class UiScale(val text: Float, val pad: Float, val compact: Boolean)
+val LocalUiScale = staticCompositionLocalOf { UiScale(1f, 1f, false) }
+
 val VType = Typography(
     displayLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -156,7 +160,20 @@ fun VantaTheme(paper: Boolean, content: @Composable () -> Unit) {
             outline = c.line, error = c.fg
         )
     }
-    CompositionLocalProvider(LocalV provides c) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val width = config.screenWidthDp
+    val base = when {
+        width < 360 -> 0.88f
+        width < 420 -> 0.96f
+        width > 720 -> 1.14f
+        else -> 1f
+    }
+    val scale = UiScale(
+        text = base * config.fontScale.coerceIn(0.85f, 1.3f),
+        pad = base.coerceIn(0.88f, 1.12f),
+        compact = width < 380
+    )
+    CompositionLocalProvider(LocalV provides c, LocalUiScale provides scale) {
         MaterialTheme(colorScheme = scheme, typography = VType) {
             Box(Modifier.fillMaxSize().background(c.bg)) { content() }
         }

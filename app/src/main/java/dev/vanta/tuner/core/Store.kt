@@ -34,6 +34,14 @@ class Store private constructor(context: Context) {
         get() = prefs.getBoolean("technical", false)
         set(v) = prefs.edit().putBoolean("technical", v).apply()
 
+    var lastUpdateCheck: Long
+        get() = prefs.getLong("last_update_check", 0L)
+        set(v) = prefs.edit().putLong("last_update_check", v).apply()
+
+    var updateDismissedTag: String?
+        get() = prefs.getString("update_dismissed_tag", null)
+        set(v) = prefs.edit().putString("update_dismissed_tag", v).apply()
+
     var onboarded: Boolean
         get() = prefs.getBoolean("onboarded", false)
         set(v) = prefs.edit().putBoolean("onboarded", v).apply()
@@ -154,6 +162,48 @@ class Store private constructor(context: Context) {
             .remove("display_prev_density")
             .apply()
     }
+
+    // ---------- per-app game configs ----------
+
+    fun gameConfig(pkg: String): AppGameConfig? {
+        val raw = prefs.getString("game_cfg_$pkg", null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val ex = JSONObject(o.optString("extras", "{}"))
+            AppGameConfig(
+                pkg = o.optString("pkg", pkg),
+                label = o.optString("label", pkg),
+                downscale = o.optDouble("downscale", 1.0).toFloat(),
+                fps = o.optInt("fps", 0),
+                mode = o.optInt("mode", 0),
+                backend = o.optString("backend", "native"),
+                angle = o.optBoolean("angle", false),
+                extras = ex.keys().asSequence().associateWith { ex.optString(it) }
+            )
+        }.getOrNull()
+    }
+
+    fun saveGameConfig(cfg: AppGameConfig) {
+        val o = JSONObject()
+            .put("pkg", cfg.pkg)
+            .put("label", cfg.label)
+            .put("downscale", cfg.downscale.toDouble())
+            .put("fps", cfg.fps)
+            .put("mode", cfg.mode)
+            .put("backend", cfg.backend)
+            .put("angle", cfg.angle)
+            .put("extras", JSONObject(cfg.extras))
+        prefs.edit().putString("game_cfg_${cfg.pkg}", o.toString()).apply()
+    }
+
+    fun gameConfigs(): List<AppGameConfig> =
+        prefs.all.entries.filter { it.key.startsWith("game_cfg_") && it.value is String }
+            .mapNotNull { gameConfig(it.key.removePrefix("game_cfg_")) }
+
+    fun deleteGameConfig(pkg: String) = prefs.edit().remove("game_cfg_$pkg").apply()
+
+    fun commandMode(): String = prefs.getString("game_cmd_mode", "DEFAULT") ?: "DEFAULT"
+    fun commandMode(mode: String) = prefs.edit().putString("game_cmd_mode", mode).apply()
 
     // ---------- settings database snapshots ----------
 
