@@ -12,7 +12,6 @@ import android.hardware.SensorManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -22,14 +21,17 @@ import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.exp
+import kotlin.math.sqrt
 
 /**
- * Standalone orientation estimator for devices without a physical gyroscope.
+ * Low-latency orientation and relative-rotation estimator.
  *
- * Accelerometer + magnetometer estimate orientation only. The displayed
- * degrees/second values are filtered derivatives of orientation, never a
- * physical TYPE_GYROSCOPE data stream.
+ * Accelerometer + magnetometer produce an orientation estimate, not a physical
+ * angular-rate measurement. Quaternion differences avoid Euler-angle wrapping
+ * and gimbal singularities in the rate calculation, but cannot add the motion
+ * information that a real gyroscope sensor would provide.
  */
 class MainActivity : Activity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
@@ -39,11 +41,14 @@ class MainActivity : Activity(), SensorEventListener {
     private var magnetometer: Sensor? = null
     private var gravityValues: FloatArray? = null
     private var magneticValues: FloatArray? = null
+    private var gravityTimestampNs = 0L
+    private var magneticTimestampNs = 0L
 
-    private var filteredAngles: FloatArray? = null
-    private var previousTimeNs: Long = 0L
-    private var lastUiTimeNs: Long = 0L
-    private val estimatedRates = FloatArray(3)
+    private var previousQuaternion: Quaternion? = null
+    private var previousTimestampNs = 0L
+    private var lastUiTimeNs = 0L
+    private val estimatedAxisRates = FloatArray(3)
+    private var latestAngles = FloatArray(3)
     private var gain = 1.0f
     private var latestAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
     private var hasOrientation = false
@@ -61,9 +66,9 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var azimuthValue: TextView
     private lateinit var pitchValue: TextView
     private lateinit var rollValue: TextView
-    private lateinit var yawRateValue: TextView
-    private lateinit var pitchRateValue: TextView
-    private lateinit var rollRateValue: TextView
+    private lateinit var xRateValue: TextView
+    private lateinit var yRateValue: TextView
+    private lateinit var zRateValue: TextView
     private lateinit var gainValue: TextView
     private lateinit var sensorDetails: TextView
     private lateinit var stillTestButton: Button
@@ -80,12 +85,9 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
-        accelerometer?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
-        magnetometer?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
+        // 10 ms is a request, not a guarantee; Android/vendor drivers choose the actual rate.
+        accelerometer?.let { sensorManager.registerListener(this, it, SENSOR_PERIOD_US, 0) }
+        magnetometer?.let { sensorManager.registerListener(this, it, SENSOR_PERIOD_US, 0) }
         refreshSensorStatus()
     }
 
@@ -97,8 +99,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
-            Sensor.TYPE_ACCELEROMETER -> gravityValues = event.values.clone()
-            Sensor.TYPE_MAGNETIC_FIELD -> magneticValues = event.values.clone()
+            Sensor.TYPE_ACCELEROMETER -> {
+                gravityValues = event.values.clone()
+                gravityTimestampNs = event.timestamp
+            }
+            Sensor.TYPE_MAGNETIC_FIELD -> {
+                magneticValues = event.values.clone()
+                magneticTimestampNs = event.timestamp
+            }
         }
         calculateOrientation()
     }
@@ -106,7 +114,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         if (sensor?.type == Sensor.TYPE_MAGNETIC_FIELD) {
             latestAccuracy = accuracy
-            runOnUiThread { accuracyStatus.text = accuracyLabel(accuracy) }
+            accuracyStatus.text = accuracyLabel(accuracy)
         }
     }
 
@@ -117,50 +125,137 @@ class MainActivity : Activity(), SensorEventListener {
         val inclination = FloatArray(9)
         if (!SensorManager.getRotationMatrix(rotation, inclination, gravity, magnetic)) return
 
-        val radians = SensorManager.getOrientation(rotation, FloatArray(3))
-        val rawAngles = FloatArray(3) {
-            radians[it] * 180f / Math.PI.toFloat()
-        }
-        rawAngles[0] = normalize360(rawAngles[0])
+        val now = maxOf(gravityTimestampNs, magneticTimestampNs)
+        if (now <= 0L || now <= previousTimestampNs) return
 
-        val now = SystemClock.elapsedRealtimeNanos()
-        val previous = filteredAngles
-        val filtered = FloatArray(3)
+        val orientation = SensorManager.getOrientation(rotation, FloatArray(3))
+        latestAngles = floatArrayOf(
+            normalize360(Math.toDegrees(orientation[0].toDouble()).toFloat()),
+            Math.toDegrees(orientation[1].toDouble()).toFloat(),
+            Math.toDegrees(orientation[2].toDouble()).toFloat()
+        )
 
-        if (previous == null || previousTimeNs == 0L) {
-            for (i in 0..2) filtered[i] = rawAngles[i]
-            estimatedRates.fill(0f)
-        } else {
-            val dt = ((now - previousTimeNs) / 1_000_000_000f).coerceIn(0.01f, 0.25f)
-            for (i in 0..2) {
-                val timeConstant = if (i == 0) 0.55f else 0.22f
-                val angleAlpha = (1f - exp(-dt / timeConstant)).coerceIn(0.01f, 1f)
-                val delta = shortestAngleDelta(previous[i], rawAngles[i])
-                val nextAngle = previous[i] + delta * angleAlpha
-                filtered[i] = if (i == 0) normalize360(nextAngle) else wrapAngle(nextAngle)
-
-                var targetRate = shortestAngleDelta(previous[i], filtered[i]) / dt
-                val deadband = if (i == 0) 1.8f else 0.8f
-                if (abs(targetRate) < deadband) targetRate = 0f
-
-                // Reject implausible single-sample magnetic/orientation spikes.
-                targetRate = targetRate.coerceIn(-240f, 240f)
-                val rateAlpha = (1f - exp(-dt / 0.32f)).coerceIn(0.01f, 1f)
-                estimatedRates[i] += (targetRate - estimatedRates[i]) * rateAlpha
-                if (abs(estimatedRates[i]) < 0.35f) estimatedRates[i] = 0f
+        val currentQuaternion = matrixToQuaternion(rotation)
+        val previous = previousQuaternion
+        if (previous != null) {
+            val dt = (now - previousTimestampNs) / 1_000_000_000f
+            if (dt in MIN_SAMPLE_DT_SECONDS..MAX_SAMPLE_DT_SECONDS) {
+                estimateAngularRate(previous, currentQuaternion, dt)
+            } else {
+                // A long gap is not interpreted as a sudden phone rotation.
+                estimatedAxisRates.fill(0f)
             }
+        } else {
+            estimatedAxisRates.fill(0f)
         }
 
-        filteredAngles = filtered
-        previousTimeNs = now
+        previousQuaternion = currentQuaternion
+        previousTimestampNs = now
         hasOrientation = true
-        captureStillTestSample(now, filtered)
 
-        if (now - lastUiTimeNs >= 100_000_000L) {
+        captureStillTestSample(now, latestAngles)
+
+        // Refresh at up to 30 Hz. Sensor processing itself continues at its available rate.
+        if (now - lastUiTimeNs >= UI_PERIOD_NS) {
             lastUiTimeNs = now
-            val angleCopy = filtered.clone()
-            val rateCopy = estimatedRates.clone()
-            mainHandler.post { renderValues(angleCopy, rateCopy) }
+            renderValues(latestAngles.clone(), estimatedAxisRates.clone())
+        }
+    }
+
+    /**
+     * Relative quaternion qDelta = inverse(qPrevious) * qCurrent.
+     * Its axis-angle vector is angular displacement in the phone's local frame.
+     * This is still an orientation-derived estimate, not a gyro measurement.
+     */
+    private fun estimateAngularRate(previous: Quaternion, current: Quaternion, dt: Float) {
+        var delta = previous.conjugate() * current
+        // q and -q encode the same attitude. Select the shortest representation.
+        if (delta.w < 0f) delta = delta.negated()
+
+        val vectorLength = sqrt(
+            delta.x * delta.x + delta.y * delta.y + delta.z * delta.z
+        )
+        if (vectorLength < QUATERNION_EPSILON) {
+            val alpha = (1f - exp(-dt / RATE_SMOOTHING_SECONDS)).coerceIn(0.02f, 1f)
+            for (i in 0..2) estimatedAxisRates[i] += (0f - estimatedAxisRates[i]) * alpha
+            return
+        }
+
+        val angleRadians = 2f * atan2(vectorLength, delta.w.coerceIn(0f, 1f))
+        val radiansToDegrees = 180f / Math.PI.toFloat()
+        val scale = angleRadians / (vectorLength * dt) * radiansToDegrees
+        val rawRates = floatArrayOf(delta.x * scale, delta.y * scale, delta.z * scale)
+
+        // A light 45 ms low-pass limits sensor noise without the old 0.3 s lag.
+        val alpha = (1f - exp(-dt / RATE_SMOOTHING_SECONDS)).coerceIn(0.02f, 1f)
+        for (i in 0..2) {
+            val target = rawRates[i].coerceIn(-MAX_RATE_DEG_PER_SEC, MAX_RATE_DEG_PER_SEC)
+            estimatedAxisRates[i] += (target - estimatedAxisRates[i]) * alpha
+            if (abs(estimatedAxisRates[i]) < RATE_ZERO_THRESHOLD) estimatedAxisRates[i] = 0f
+        }
+    }
+
+    private fun matrixToQuaternion(m: FloatArray): Quaternion {
+        val m00 = m[0]; val m01 = m[1]; val m02 = m[2]
+        val m10 = m[3]; val m11 = m[4]; val m12 = m[5]
+        val m20 = m[6]; val m21 = m[7]; val m22 = m[8]
+        val trace = m00 + m11 + m22
+
+        val q = if (trace > 0f) {
+            val s = sqrt(trace + 1f) * 2f
+            Quaternion(
+                0.25f * s,
+                (m21 - m12) / s,
+                (m02 - m20) / s,
+                (m10 - m01) / s
+            )
+        } else if (m00 > m11 && m00 > m22) {
+            val s = sqrt(1f + m00 - m11 - m22) * 2f
+            Quaternion(
+                (m21 - m12) / s,
+                0.25f * s,
+                (m01 + m10) / s,
+                (m02 + m20) / s
+            )
+        } else if (m11 > m22) {
+            val s = sqrt(1f + m11 - m00 - m22) * 2f
+            Quaternion(
+                (m02 - m20) / s,
+                (m01 + m10) / s,
+                0.25f * s,
+                (m12 + m21) / s
+            )
+        } else {
+            val s = sqrt(1f + m22 - m00 - m11) * 2f
+            Quaternion(
+                (m10 - m01) / s,
+                (m02 + m20) / s,
+                (m12 + m21) / s,
+                0.25f * s
+            )
+        }
+        return q.normalized()
+    }
+
+    private data class Quaternion(val w: Float, val x: Float, val y: Float, val z: Float) {
+        fun conjugate() = Quaternion(w, -x, -y, -z)
+        fun negated() = Quaternion(-w, -x, -y, -z)
+
+        fun normalized(): Quaternion {
+            val length = sqrt(w * w + x * x + y * y + z * z)
+            if (length < QUATERNION_EPSILON) return IDENTITY
+            return Quaternion(w / length, x / length, y / length, z / length)
+        }
+
+        operator fun times(other: Quaternion) = Quaternion(
+            w * other.w - x * other.x - y * other.y - z * other.z,
+            w * other.x + x * other.w + y * other.z - z * other.y,
+            w * other.y - x * other.z + y * other.w + z * other.x,
+            w * other.z + x * other.y - y * other.x + z * other.w
+        )
+
+        companion object {
+            val IDENTITY = Quaternion(1f, 0f, 0f, 0f)
         }
     }
 
@@ -169,7 +264,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         stillTestSampleCount++
         for (i in 0..2) {
-            val value = abs(estimatedRates[i])
+            val value = abs(estimatedAxisRates[i])
             stillTestAbsSums[i] += value.toDouble()
             if (value > stillTestPeakAbs[i]) stillTestPeakAbs[i] = value
         }
@@ -189,16 +284,15 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun startStillTest() {
-        val current = filteredAngles
-        if (!hasOrientation || current == null) {
+        if (!hasOrientation) {
             stillTestResults.text = "Sensor belum siap. Tunggu sampai pembacaan aktif."
             return
         }
         stillTestAbsSums.fill(0.0)
         stillTestPeakAbs.fill(0f)
         stillTestSampleCount = 0
-        stillTestStartAngles = current.clone()
-        stillTestStartNs = SystemClock.elapsedRealtimeNanos()
+        stillTestStartAngles = latestAngles.clone()
+        stillTestStartNs = maxOf(gravityTimestampNs, magneticTimestampNs)
         stillTestLastCountdown = -1
         stillTestRunning = true
         stillTestButton.isEnabled = false
@@ -218,25 +312,25 @@ class MainActivity : Activity(), SensorEventListener {
             return
         }
 
-        val avgYaw = stillTestAbsSums[0] / stillTestSampleCount
-        val avgPitch = stillTestAbsSums[1] / stillTestSampleCount
-        val avgRoll = stillTestAbsSums[2] / stillTestSampleCount
+        val avgX = stillTestAbsSums[0] / stillTestSampleCount
+        val avgY = stillTestAbsSums[1] / stillTestSampleCount
+        val avgZ = stillTestAbsSums[2] / stillTestSampleCount
         val yawDrift = shortestAngleDelta(start[0], finalAngles[0])
-        val pitchDrift = shortestAngleDelta(start[1], finalAngles[1])
+        val pitchDrift = finalAngles[1] - start[1]
         val rollDrift = shortestAngleDelta(start[2], finalAngles[2])
 
         stillTestResults.text = String.format(
             Locale.US,
-            "SELESAI • %d sampel\n" +
-                "RATA-RATA |YAW|   %.1f °/s   • PUNCAK %.1f °/s\n" +
-                "RATA-RATA |PITCH| %.1f °/s   • PUNCAK %.1f °/s\n" +
-                "RATA-RATA |ROLL|  %.1f °/s   • PUNCAK %.1f °/s\n" +
-                "PERUBAHAN SUDUT: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\n\n" +
-                "Ini statistik estimasi orientasi, bukan pengukuran gyro fisik.",
+            "SELESAI • %d sampel\\n" +
+                "RATA-RATA |X| %.1f °/s • PUNCAK %.1f °/s\\n" +
+                "RATA-RATA |Y| %.1f °/s • PUNCAK %.1f °/s\\n" +
+                "RATA-RATA |Z| %.1f °/s • PUNCAK %.1f °/s\\n" +
+                "DRIFT ORIENTASI: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\\n\\n" +
+                "Estimasi dari perubahan quaternion, bukan gyro fisik.",
             stillTestSampleCount,
-            avgYaw, stillTestPeakAbs[0],
-            avgPitch, stillTestPeakAbs[1],
-            avgRoll, stillTestPeakAbs[2],
+            avgX, stillTestPeakAbs[0],
+            avgY, stillTestPeakAbs[1],
+            avgZ, stillTestPeakAbs[2],
             yawDrift, pitchDrift, rollDrift
         )
     }
@@ -252,10 +346,9 @@ class MainActivity : Activity(), SensorEventListener {
         azimuthValue.text = degrees(angles[0])
         pitchValue.text = degrees(angles[1])
         rollValue.text = degrees(angles[2])
-
-        yawRateValue.text = rate(rates[0] * gain)
-        pitchRateValue.text = rate(rates[1] * gain)
-        rollRateValue.text = rate(rates[2] * gain)
+        xRateValue.text = rate(rates[0] * gain)
+        yRateValue.text = rate(rates[1] * gain)
+        zRateValue.text = rate(rates[2] * gain)
         sensorStatus.text = "PEMBACAAN AKTIF"
         accuracyStatus.text = accuracyLabel(latestAccuracy)
     }
@@ -272,10 +365,11 @@ class MainActivity : Activity(), SensorEventListener {
         sensorDetails.text = buildString {
             append("Accelerometer: ")
             append(accelerometer?.name ?: "tidak tersedia")
-            append("\nMagnetometer: ")
+            append("\\nMagnetometer: ")
             append(magnetometer?.name ?: "tidak tersedia")
-            append("\n\nFilter sudut melingkar + peredam laju estimasi aktif.")
-            append("\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
+            append("\\n\\nEstimasi laju dari selisih quaternion, filter 45 ms.")
+            append("\\nSumbu laju X/Y/Z adalah sumbu lokal perangkat.")
+            append("\\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
         }
     }
 
@@ -297,7 +391,7 @@ class MainActivity : Activity(), SensorEventListener {
             setPadding(0, dp(7), 0, dp(6))
         })
         root.addView(text(
-            "Estimasi orientasi dengan filter noise untuk perangkat tanpa gyro fisik.",
+            "Quaternion response estimator • low-latency mode",
             13, Color.rgb(170, 170, 170), false
         ))
         root.addView(space(18))
@@ -317,11 +411,11 @@ class MainActivity : Activity(), SensorEventListener {
         rollValue = addMetric(angleCard, "ROLL", "—")
         root.addView(angleCard)
 
-        root.addView(sectionTitle("LAJU PUTARAN ESTIMASI"))
+        root.addView(sectionTitle("LAJU ROTASI ESTIMASI • SUMBU LOKAL"))
         val rateCard = card()
-        yawRateValue = addMetric(rateCard, "YAW EST.", "— °/s")
-        pitchRateValue = addMetric(rateCard, "PITCH EST.", "— °/s")
-        rollRateValue = addMetric(rateCard, "ROLL EST.", "— °/s")
+        xRateValue = addMetric(rateCard, "ROT X EST.", "— °/s")
+        yRateValue = addMetric(rateCard, "ROT Y EST.", "— °/s")
+        zRateValue = addMetric(rateCard, "ROT Z EST.", "— °/s")
         root.addView(rateCard)
 
         root.addView(sectionTitle("UJI DIAM 10 DETIK"))
@@ -372,12 +466,12 @@ class MainActivity : Activity(), SensorEventListener {
             setTextColor(Color.BLACK)
             setBackgroundColor(Color.WHITE)
             setOnClickListener {
-                filteredAngles = null
-                previousTimeNs = 0L
-                estimatedRates.fill(0f)
-                yawRateValue.text = "0.0 °/s"
-                pitchRateValue.text = "0.0 °/s"
-                rollRateValue.text = "0.0 °/s"
+                previousQuaternion = null
+                previousTimestampNs = 0L
+                estimatedAxisRates.fill(0f)
+                xRateValue.text = "0.0 °/s"
+                yRateValue.text = "0.0 °/s"
+                zRateValue.text = "0.0 °/s"
             }
         }
         root.addView(reset, LinearLayout.LayoutParams(
@@ -392,12 +486,13 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(space(18))
         root.addView(text(
-            "CATATAN TEKNIS\n" +
-                "Orientasi dihitung dari accelerometer dan magnetometer. Filter dapat " +
-                "mengurangi noise tetapi juga menambah keterlambatan. Laju putaran " +
-                "adalah turunan sudut yang sudah difilter, bukan keluaran gyroscope " +
-                "fisik. Aplikasi ini tidak membuat sensor sistem, tidak mengubah " +
-                "Android Sensor HAL, dan tidak mengaktifkan gyro PUBG.",
+            "CATATAN TEKNIS\\n" +
+                "Orientasi diperoleh dari accelerometer + magnetometer. Laju X/Y/Z " +
+                "dihitung dari perubahan quaternion dengan smoothing ringan 45 ms. " +
+                "Ini menghindari diferensiasi sudut Euler untuk laju, tetapi tetap " +
+                "bukan pengukuran gyro fisik. Filter lebih ringan mengurangi delay " +
+                "dengan konsekuensi noise dapat lebih terlihat. Aplikasi ini tidak " +
+                "membuat sensor sistem dan tidak mengaktifkan gyro PUBG.",
             12, Color.rgb(170, 170, 170), false
         ))
     }
@@ -455,13 +550,6 @@ class MainActivity : Activity(), SensorEventListener {
         return result
     }
 
-    private fun wrapAngle(value: Float): Float {
-        var result = value % 360f
-        if (result > 180f) result -= 360f
-        if (result < -180f) result += 360f
-        return result
-    }
-
     private fun shortestAngleDelta(from: Float, to: Float): Float {
         var delta = (to - from) % 360f
         if (delta > 180f) delta -= 360f
@@ -487,6 +575,14 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     companion object {
+        private const val SENSOR_PERIOD_US = 10_000
+        private const val UI_PERIOD_NS = 33_000_000L
         private const val TEST_DURATION_NS = 10_000_000_000L
+        private const val MIN_SAMPLE_DT_SECONDS = 0.001f
+        private const val MAX_SAMPLE_DT_SECONDS = 0.25f
+        private const val RATE_SMOOTHING_SECONDS = 0.045f
+        private const val RATE_ZERO_THRESHOLD = 0.15f
+        private const val MAX_RATE_DEG_PER_SEC = 1000f
+        private const val QUATERNION_EPSILON = 1e-6f
     }
 }
