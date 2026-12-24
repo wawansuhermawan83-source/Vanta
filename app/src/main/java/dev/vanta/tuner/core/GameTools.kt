@@ -71,18 +71,18 @@ object GameCatalog {
     )
 
     val experimental = listOf(
-        ExperimentalKey("frameRateLimit", "Frame-rate limit", "Vendor-specific FPS ceiling, usually an integer number of frames.", listOf("0", "30", "60", "90", "120", "144")),
-        ExperimentalKey("framerateLimit", "Frame-rate limit (alt)", "Alternate spelling used by some OEM frameworks.", listOf("0", "30", "60", "90", "120")),
-        ExperimentalKey("refreshRate", "Panel refresh rate", "Requests a specific panel refresh rate in Hz.", listOf("60", "90", "120", "144")),
-        ExperimentalKey("game_refresh_rate", "Game refresh rate", "Game-specific refresh-rate hint found on Realme, Samsung and Infinix builds.", listOf("60", "90", "120", "144")),
-        ExperimentalKey("game_overlay_refresh_rate", "Overlay refresh rate", "Alternative game refresh-rate key found on some ROMs.", listOf("60", "90", "120")),
-        ExperimentalKey("touchRate", "Touch sampling rate", "Touch polling rate in Hz, where the ROM exposes it.", listOf("120", "240", "360", "960")),
-        ExperimentalKey("game_touch_rate", "Game touch rate", "Game-specific touch sampling rate on Samsung and nubia builds.", listOf("120", "240", "960")),
-        ExperimentalKey("touch_latency", "Touch latency level", "OEM touch-latency mode, usually 0, 1 or 2.", listOf("0", "1", "2")),
-        ExperimentalKey("upscale", "Upscale", "OEM flag that enables upscaling after a downscale request.", listOf("0", "1")),
-        ExperimentalKey("scaling", "Scaling", "OEM flag paired with downscaleFactor.", listOf("0", "1")),
-        ExperimentalKey("downscale", "Downscale", "OEM downscale switch when the ROM keeps it separate from cmd game.", listOf("0", "1")),
-        ExperimentalKey("skiavkthreaded", "Threaded SkiaVK", "Vendor-specific flag for threaded Skia over Vulkan.", listOf("0", "1"))
+        ExperimentalKey("frameRateLimit", "Frame-rate limit", "Vendor-specific FPS ceiling, usually an integer number of frames.", listOf("", "0", "30", "60", "90", "120", "144")),
+        ExperimentalKey("framerateLimit", "Frame-rate limit (alt)", "Alternate spelling used by some OEM frameworks.", listOf("", "0", "30", "60", "90", "120")),
+        ExperimentalKey("refreshRate", "Panel refresh rate", "Requests a specific panel refresh rate in Hz.", listOf("", "60", "90", "120", "144")),
+        ExperimentalKey("game_refresh_rate", "Game refresh rate", "Game-specific refresh-rate hint found on Realme, Samsung and Infinix builds.", listOf("", "60", "90", "120", "144")),
+        ExperimentalKey("game_overlay_refresh_rate", "Overlay refresh rate", "Alternative game refresh-rate key found on some ROMs.", listOf("", "60", "90", "120")),
+        ExperimentalKey("touchRate", "Touch sampling rate", "Touch polling rate in Hz, where the ROM exposes it.", listOf("", "120", "240", "360", "960")),
+        ExperimentalKey("game_touch_rate", "Game touch rate", "Game-specific touch sampling rate on Samsung and nubia builds.", listOf("", "120", "240", "960")),
+        ExperimentalKey("touch_latency", "Touch latency level", "OEM touch-latency mode, usually 0, 1 or 2.", listOf("", "0", "1", "2")),
+        ExperimentalKey("upscale", "Upscale", "OEM flag that enables upscaling after a downscale request.", listOf("", "0", "1")),
+        ExperimentalKey("scaling", "Scaling", "OEM flag paired with downscaleFactor.", listOf("", "0", "1")),
+        ExperimentalKey("downscale", "Downscale", "OEM downscale switch when the ROM keeps it separate from cmd game.", listOf("", "0", "1")),
+        ExperimentalKey("skiavkthreaded", "Threaded SkiaVK", "Vendor-specific flag for threaded Skia over Vulkan.", listOf("", "0", "1"))
     )
 
     data class RomKey(val ns: String, val key: String, val label: String, val detail: String, val values: List<String>)
