@@ -49,6 +49,14 @@ data class GameReadback(
 
 data class GameOutcome(val ok: Boolean, val message: String, val readback: GameReadback? = null)
 
+/** Reads the downscale value stored specifically in Android's Custom Game Mode (mode 4). */
+fun parseCustomModeScale(configs: String): Float? {
+    val modeBlock = Regex("""(?<!\d)4\s*=\s*\[([^\]]*)\]""")
+        .find(configs)?.groupValues?.getOrNull(1) ?: return null
+    return Regex("""Scaling:\s*([0-9]+(?:\.[0-9]+)?)""")
+        .find(modeBlock)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+}
+
 /** Experimental keys a vendor ROM may read from game_overlay. */
 data class ExperimentalKey(val key: String, val label: String, val detail: String, val values: List<String>)
 
@@ -147,8 +155,12 @@ class GameTools(private val store: Store) {
                 // Do not reset first; reset can clear the selected game mode.
                 val scaleArg = if (cfg.downscale == 1f) "disable" else cfg.downscale.toString()
                 val fpsArg = if (cfg.fps > 0) " --fps ${cfg.fps}" else ""
-                cmds += "cmd game set --downscale $scaleArg$fpsArg ${cfg.pkg}"
-                if (cfg.mode > 0) cmds += "cmd game mode ${cfg.mode} ${cfg.pkg}"
+                val modeArg = if (cfg.mode == 4) " --mode 4" else ""
+                cmds += "cmd game set$modeArg --downscale $scaleArg$fpsArg ${cfg.pkg}"
+                if (cfg.mode > 0) {
+                    val selectedMode = if (cfg.mode == 4) "custom" else cfg.mode.toString()
+                    cmds += "cmd game mode $selectedMode ${cfg.pkg}"
+                }
             }
             CommandMode.ALTERNATIVE -> {
                 cmds += "cmd game reset ${cfg.pkg} >/dev/null 2>&1 || true"
