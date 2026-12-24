@@ -44,10 +44,18 @@ class VantaApp : Application() {
                 enableVibration(false)
             }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_GAME_GUARD, "Game scale guard", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shows when VANTA is watching and restoring a game's Custom Mode resolution scale"
+                setShowBadge(false)
+                enableVibration(false)
+            }
+        )
     }
 
     companion object {
         const val CHANNEL_GUARD = "guard"
         const val CHANNEL_HUD = "hud"
+        const val CHANNEL_GAME_GUARD = "game_scale_guard"
     }
 }
