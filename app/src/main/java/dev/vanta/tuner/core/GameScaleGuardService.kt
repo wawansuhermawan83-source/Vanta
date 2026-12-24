@@ -1,7 +1,6 @@
 package dev.vanta.tuner.core
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -97,7 +96,7 @@ class GameScaleGuardService : Service() {
             val currentScale = parseCustomModeScale(configText)
             val customSelected = modeText.contains("current mode: custom", ignoreCase = true)
             if (currentScale == cfg.downscale && customSelected) {
-                updateNotification("Custom Mode · scale \${cfg.downscale} verified")
+                updateNotification("Custom Mode · scale ${cfg.downscale} verified")
             } else {
                 val target = cfg.copy(mode = 4)
                 val applied = games.apply(target, CommandMode.DEFAULT)
@@ -105,7 +104,7 @@ class GameScaleGuardService : Service() {
                 val restoredScale = parseCustomModeScale(after.configs)
                 val restoredMode = after.modes.contains("current mode: custom", ignoreCase = true)
                 if (restoredScale == cfg.downscale && restoredMode) {
-                    updateNotification("System reset detected · scale \${cfg.downscale} restored")
+                    updateNotification("System reset detected · scale ${cfg.downscale} restored")
                 } else {
                     updateNotification("System is overriding scale · retrying")
                 }
