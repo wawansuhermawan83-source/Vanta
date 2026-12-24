@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "dev.vanta.virtualgyro"
+    namespace = "dev.virtualgyro.touch"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.vanta.virtualgyro"
+        applicationId = "dev.virtualgyro.touch"
         minSdk = 29
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 1
+        versionName = "0.1.0"
     }
 
     compileOptions {

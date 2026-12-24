@@ -1,9 +1,9 @@
-name: Build Virtual Gyroscope Prototype
+name: Build Virtual Gyro Touch APK
 
 on:
   push:
     branches:
-      - virtual-gyro-prototype
+      - touch-gyro-app
     paths:
       - "settings.gradle.kts"
       - "virtualgyro/**"
@@ -44,7 +44,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Virtual-Gyroscope-A16-debug
+          name: Virtual-Gyro-Touch-debug
           path: virtualgyro/build/outputs/apk/debug/virtualgyro-debug.apk
           if-no-files-found: error
           retention-days: 14

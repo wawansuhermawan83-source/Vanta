@@ -1,22 +1,25 @@
-# Virtual Gyroscope A16 — prototype 0.7.0
+# Virtual Gyro Touch — 0.1.0
 
-Orientation-derived rotation-rate estimator for devices without a physical gyroscope.
+Non-root motion-to-touch prototype for Android.
 
-## Changes in 0.7.0
+## Scope
+- Reads the geomagnetic rotation vector when available, with accelerometer + magnetometer fallback.
+- Converts relative orientation changes into screen-space touch movement.
+- Uses Android AccessibilityService gesture dispatch with continued strokes.
+- Shows a small accessibility overlay toggle.
+- Restricts input to the configured foreground package (default: com.tencent.igfit).
+- Exposes independent horizontal/vertical sensitivity and axis inversion.
 
-- Increases the median window to 9 samples to reject brief orientation spikes.
-- Adds time-confirmed motion/rest hysteresis to prevent short magnetic disturbances from switching the estimator into fast-motion mode.
-- Uses slower rest filtering and a small per-axis rest noise gate, while preserving a faster response after sustained movement is confirmed.
-- Adds time confirmation to diagnostic movement detection and keeps phase changes from flipping on isolated samples.
-- Keeps the display awake during timed tests and recordings; short Activity pauses do not immediately tear down sensor sampling.
-- Adds a dedicated adaptive launcher icon for Virtual Gyroscope A16.
+## Setup
+1. Install the APK.
+2. Open the app and enable Virtual Gyro Touch Input in Android Accessibility settings.
+3. Return to the app, enable the control, and launch the configured target game.
+4. Use the floating GYRO control to enable or disable motion input.
+5. Calibrate after holding the phone in the normal playing position.
 
-## Important limitations
+## Latency and compatibility notes
+The estimator does not add a median/smoothing queue; it processes each available orientation update and asks Android to dispatch an 8 ms continued stroke. The sensor stack, Android input scheduler, game frame pacing, and device firmware still add latency. Zero latency cannot be guaranteed.
 
-The app estimates angular rates from orientation changes. It is not a physical gyroscope and does not register or inject an Android TYPE_GYROSCOPE sensor. Orientation still comes from accelerometer and magnetometer fusion, so device acceleration, magnetic interference, and the vendor sensor implementation can cause errors. Filtering reduces brief spikes but adds latency and may suppress very slow movements.
+Android's public AccessibilityService.dispatchGesture() API cancels gestures already in progress when a new gesture is dispatched. Continued strokes can preserve the injected pointer between segments, but simultaneous physical multi-touch behavior must be tested on the target firmware and game. This prototype must not be described as PUBG-compatible until that test passes.
 
-A normal non-rooted Android app cannot make PUBG's gyroscope setting appear or inject gyro values into PUBG. This app is an orientation estimator and diagnostic tool only.
-
-## Build
-
-GitHub Actions workflow: .github/workflows/build-virtual-gyro.yml.
+This app does not register or inject TYPE_GYROSCOPE into Android. It converts orientation changes into synthetic touch gestures.
