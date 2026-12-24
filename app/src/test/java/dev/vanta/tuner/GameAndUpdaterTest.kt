@@ -3,6 +3,7 @@ package dev.vanta.tuner
 import dev.vanta.tuner.core.AppGameConfig
 import dev.vanta.tuner.core.CommandMode
 import dev.vanta.tuner.core.GameCatalog
+import dev.vanta.tuner.core.parseCustomModeScale
 import dev.vanta.tuner.core.Updater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +32,13 @@ class GameAndUpdaterTest {
         assertTrue(GameCatalog.experimental.size >= 10)
         assertTrue(GameCatalog.romKeys.size >= 8)
         assertEquals("cmd game", CommandMode.DEFAULT.label)
+    }
+
+    @Test
+    fun customModeScaleParserReadsOnlyModeFour() {
+        val dump = "pkg interventions: [Name:pkg Modes: {4=[Game Mode:4,Scaling:0.75,Use Angle:false]}]"
+        assertEquals(0.75f, parseCustomModeScale(dump)!!, 0.001f)
+        assertEquals(null, parseCustomModeScale("pkg interventions: Modes: {2=[Game Mode:2,Scaling:0.75]}"))
     }
 
     @Test
