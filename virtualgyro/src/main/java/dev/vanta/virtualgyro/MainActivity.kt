@@ -82,6 +82,20 @@ class MainActivity : Activity(), SensorEventListener {
     private val stillTestPeakAbs = FloatArray(3)
     private var stillTestLastCountdown = -1
 
+    // Diagnostic recording is owned by the sensor thread.
+    @Volatile private var diagnosticRecording = false
+    private var diagnosticStartNs = 0L
+    private var diagnosticRows = ArrayList<String>()
+    private var diagnosticBaselineSamples = 0
+    private val diagnosticBaselineAbs = DoubleArray(3)
+    private val diagnosticBaselinePeak = FloatArray(3)
+    private val diagnosticMotionPeak = FloatArray(3)
+    private var diagnosticMotionDetected = false
+    private var diagnosticLastMovingNs = 0L
+    private var diagnosticStableSinceNs = 0L
+    private var diagnosticRecoveryMs = -1L
+    @Volatile private var diagnosticCsv = ""
+
     private lateinit var sensorStatus: TextView
     private lateinit var accuracyStatus: TextView
     private lateinit var azimuthValue: TextView
@@ -94,6 +108,10 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var sensorDetails: TextView
     private lateinit var stillTestButton: Button
     private lateinit var stillTestResults: TextView
+    private lateinit var diagnosticButton: Button
+    private lateinit var diagnosticExportButton: Button
+    private lateinit var diagnosticStatus: TextView
+    private lateinit var diagnosticResults: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,6 +151,9 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         stillTestRunning = false
+        sensorHandler?.post {
+            if (diagnosticRecording) finishDiagnosticRecordingInternal()
+        }
         sensorManager.unregisterListener(this)
         sensorHandler = null
         sensorThread?.quitSafely()
@@ -143,6 +164,26 @@ class MainActivity : Activity(), SensorEventListener {
             stillTestResults.text = "Uji dihentikan karena aplikasi tidak aktif."
         }
         super.onPause()
+    }
+
+    @Deprecated("Deprecated in Android API, retained for compatibility with Activity result callbacks.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CSV_CREATE_REQUEST && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri == null) {
+                diagnosticStatus.text = "Ekspor dibatalkan."
+                return
+            }
+            try {
+                contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(diagnosticCsv)
+                } ?: throw IllegalStateException("Tidak dapat membuka file tujuan.")
+                diagnosticStatus.text = "CSV berhasil disimpan."
+            } catch (error: Exception) {
+                diagnosticStatus.text = "Gagal menyimpan CSV: ${error.message ?: "kesalahan tidak diketahui"}"
+            }
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -253,6 +294,7 @@ class MainActivity : Activity(), SensorEventListener {
         previousTimestampNs = timestampNs
         hasOrientation = true
         captureStillTestSample(timestampNs, latestAngles)
+        captureDiagnosticSample(timestampNs, latestAngles)
 
         if (timestampNs - lastUiTimestampNs >= UI_PERIOD_NS) {
             lastUiTimestampNs = timestampNs
@@ -479,6 +521,173 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+
+    private fun toggleDiagnosticRecording() {
+        val handler = sensorHandler
+        if (handler == null) {
+            diagnosticStatus.text = "Sensor belum aktif. Buka ulang aplikasi."
+            return
+        }
+        handler.post {
+            if (diagnosticRecording) {
+                finishDiagnosticRecordingInternal()
+            } else {
+                startDiagnosticRecordingInternal()
+            }
+        }
+    }
+
+    private fun startDiagnosticRecordingInternal() {
+        diagnosticRows = ArrayList()
+        diagnosticBaselineSamples = 0
+        diagnosticBaselineAbs.fill(0.0)
+        diagnosticBaselinePeak.fill(0f)
+        diagnosticMotionPeak.fill(0f)
+        diagnosticMotionDetected = false
+        diagnosticLastMovingNs = 0L
+        diagnosticStableSinceNs = 0L
+        diagnosticRecoveryMs = -1L
+        diagnosticStartNs = previousTimestampNs
+        diagnosticCsv = ""
+        diagnosticRecording = true
+
+        mainHandler.post {
+            diagnosticButton.text = "SELESAIKAN & HITUNG"
+            diagnosticExportButton.isEnabled = false
+            diagnosticResults.text = "Merekam. 2,5 detik pertama untuk baseline diam; lalu gerakkan HP dan berhenti selama minimal 1 detik."
+            diagnosticStatus.text = "Perekaman diagnostik aktif."
+        }
+    }
+
+    private fun captureDiagnosticSample(timestampNs: Long, angles: FloatArray) {
+        if (!diagnosticRecording) return
+        val elapsedNs = timestampNs - diagnosticStartNs
+        if (elapsedNs < 0L) return
+        val rates = estimatedRates.clone()
+        val magnitude = sqrt(rates[0] * rates[0] + rates[1] * rates[1] + rates[2] * rates[2])
+        val elapsedMs = elapsedNs / 1_000_000L
+        var phase = "WAIT_BASELINE"
+
+        if (elapsedNs <= DIAGNOSTIC_BASELINE_NS) {
+            phase = "BASELINE"
+            diagnosticBaselineSamples++
+            for (axis in 0..2) {
+                val value = abs(rates[axis])
+                diagnosticBaselineAbs[axis] += value.toDouble()
+                if (value > diagnosticBaselinePeak[axis]) diagnosticBaselinePeak[axis] = value
+            }
+        } else if (!diagnosticMotionDetected) {
+            phase = "WAIT_MOVE"
+            if (magnitude >= DIAGNOSTIC_MOTION_ON_DEG_PER_SEC) {
+                diagnosticMotionDetected = true
+                diagnosticLastMovingNs = timestampNs
+                phase = "MOVING"
+                for (axis in 0..2) diagnosticMotionPeak[axis] = abs(rates[axis])
+            }
+        } else if (diagnosticRecoveryMs < 0L) {
+            phase = "MOVING"
+            for (axis in 0..2) {
+                val value = abs(rates[axis])
+                if (value > diagnosticMotionPeak[axis]) diagnosticMotionPeak[axis] = value
+            }
+            if (magnitude >= DIAGNOSTIC_MOTION_OFF_DEG_PER_SEC) {
+                diagnosticLastMovingNs = timestampNs
+                diagnosticStableSinceNs = 0L
+            } else if (magnitude <= DIAGNOSTIC_SETTLED_DEG_PER_SEC) {
+                if (diagnosticStableSinceNs == 0L) diagnosticStableSinceNs = timestampNs
+                phase = "SETTLING"
+                if (timestampNs - diagnosticStableSinceNs >= DIAGNOSTIC_SETTLE_HOLD_NS) {
+                    diagnosticRecoveryMs =
+                        (diagnosticStableSinceNs - diagnosticLastMovingNs).coerceAtLeast(0L) /
+                            1_000_000L
+                    phase = "SETTLED"
+                    mainHandler.post {
+                        diagnosticStatus.text = "Gerakan terdeteksi; estimasi kembali stabil."
+                    }
+                }
+            } else {
+                diagnosticStableSinceNs = 0L
+                phase = "SETTLING"
+            }
+        } else {
+            phase = "POST_SETTLE"
+        }
+
+        diagnosticRows.add(
+            String.format(
+                Locale.US,
+                "%d,%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%s",
+                elapsedMs, actualSampleHz,
+                angles[0], angles[1], angles[2],
+                rates[0], rates[1], rates[2], phase
+            )
+        )
+
+        if (diagnosticRows.size >= DIAGNOSTIC_MAX_ROWS) {
+            finishDiagnosticRecordingInternal("Batas jumlah sampel tercapai; rekaman dihentikan otomatis.")
+        }
+    }
+
+    private fun finishDiagnosticRecordingInternal(message: String? = null) {
+        if (!diagnosticRecording) return
+        diagnosticRecording = false
+        val baselineCount = diagnosticBaselineSamples.coerceAtLeast(1)
+        val avgX = diagnosticBaselineAbs[0] / baselineCount
+        val avgY = diagnosticBaselineAbs[1] / baselineCount
+        val avgZ = diagnosticBaselineAbs[2] / baselineCount
+        val rows = diagnosticRows
+        diagnosticCsv = buildString {
+            append("elapsed_ms,sample_hz,azimuth_deg,pitch_deg,roll_deg,rot_x_dps,rot_y_dps,rot_z_dps,phase\n")
+            rows.forEach { append(it).append('\n') }
+        }
+        val motionText = if (!diagnosticMotionDetected) {
+            "Gerakan belum terdeteksi. Ulangi dan gerakkan HP setelah baseline."
+        } else if (diagnosticRecoveryMs >= 0L) {
+            "Waktu kembali stabil: \${diagnosticRecoveryMs} ms setelah gerakan terakhir."
+        } else {
+            "Kondisi stabil belum tercapai. Tahan HP diam lebih lama sebelum selesai."
+        }
+        val summary = String.format(
+            Locale.US,
+            "SAMPEL: %d • FREKUENSI AKHIR: %.1f Hz\\n" +
+                "BASELINE DIAM |X| %.2f • PUNCAK %.1f °/s\\n" +
+                "BASELINE DIAM |Y| %.2f • PUNCAK %.1f °/s\\n" +
+                "BASELINE DIAM |Z| %.2f • PUNCAK %.1f °/s\\n" +
+                "PUNCAK SAAT GERAK X/Y/Z: %.1f / %.1f / %.1f °/s\\n" +
+                "%s\\n" +
+                "CSV berisi data per sampel.",
+            rows.size, actualSampleHz,
+            avgX, diagnosticBaselinePeak[0],
+            avgY, diagnosticBaselinePeak[1],
+            avgZ, diagnosticBaselinePeak[2],
+            diagnosticMotionPeak[0], diagnosticMotionPeak[1], diagnosticMotionPeak[2],
+            motionText
+        )
+        mainHandler.post {
+            diagnosticButton.text = "MULAI REKAM DIAGNOSTIK"
+            diagnosticExportButton.isEnabled = rows.isNotEmpty()
+            diagnosticResults.text = summary
+            diagnosticStatus.text = message ?: "Rekaman selesai."
+        }
+    }
+
+    private fun exportDiagnosticCsv() {
+        if (diagnosticCsv.isBlank()) {
+            diagnosticStatus.text = "Belum ada CSV. Jalankan rekaman diagnostik terlebih dahulu."
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/csv"
+            putExtra(Intent.EXTRA_TITLE, "virtualgyro_diagnostic.csv")
+        }
+        try {
+            startActivityForResult(intent, CSV_CREATE_REQUEST)
+        } catch (error: Exception) {
+            diagnosticStatus.text = "Tidak dapat membuka pemilih lokasi penyimpanan."
+        }
+    }
+
     private fun renderValues(
         angles: FloatArray,
         rates: FloatArray,
@@ -600,6 +809,39 @@ class MainActivity : Activity(), SensorEventListener {
         ).apply { setPadding(0, dp(12), 0, 0) }
         testCard.addView(stillTestResults)
         root.addView(testCard)
+
+        root.addView(sectionTitle("LOG DIAGNOSTIK GERAKAN"))
+        val diagnosticCard = card()
+        diagnosticCard.addView(text(
+            "Urutan: mulai rekam → diam 2,5 detik → gerakkan HP → berhenti dan tahan diam minimal 1 detik → selesaikan. CSV menyimpan data per sampel.",
+            12, Color.LTGRAY, false
+        ))
+        diagnosticButton = Button(this).apply {
+            text = "MULAI REKAM DIAGNOSTIK"
+            isAllCaps = false
+            setTextColor(Color.BLACK)
+            setBackgroundColor(Color.WHITE)
+            setOnClickListener { toggleDiagnosticRecording() }
+        }
+        diagnosticCard.addView(diagnosticButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        ).apply { topMargin = dp(10) })
+        diagnosticExportButton = Button(this).apply {
+            text = "EKSPOR CSV"
+            isAllCaps = false
+            isEnabled = false
+            setOnClickListener { exportDiagnosticCsv() }
+        }
+        diagnosticCard.addView(diagnosticExportButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+        ).apply { topMargin = dp(6) })
+        diagnosticStatus = text("Belum ada rekaman diagnostik.", 12, Color.LTGRAY, false)
+            .apply { setPadding(0, dp(10), 0, 0) }
+        diagnosticCard.addView(diagnosticStatus)
+        diagnosticResults = text("Ringkasan hasil akan muncul setelah rekaman dihentikan.", 12, Color.rgb(210, 210, 210), false)
+            .apply { setPadding(0, dp(8), 0, 0) }
+        diagnosticCard.addView(diagnosticResults)
+        root.addView(diagnosticCard)
 
         root.addView(sectionTitle("GAIN TAMPILAN"))
         val gainCard = card()
@@ -743,5 +985,12 @@ class MainActivity : Activity(), SensorEventListener {
         private const val MAX_RATE_DEG_PER_SEC = 720f
         private const val SAMPLE_RATE_EMA_ALPHA = 0.15f
         private const val QUATERNION_EPSILON = 1e-6f
+        private const val CSV_CREATE_REQUEST = 4501
+        private const val DIAGNOSTIC_BASELINE_NS = 2_500_000_000L
+        private const val DIAGNOSTIC_MOTION_ON_DEG_PER_SEC = 8.0f
+        private const val DIAGNOSTIC_MOTION_OFF_DEG_PER_SEC = 4.0f
+        private const val DIAGNOSTIC_SETTLED_DEG_PER_SEC = 2.5f
+        private const val DIAGNOSTIC_SETTLE_HOLD_NS = 450_000_000L
+        private const val DIAGNOSTIC_MAX_ROWS = 15_000
     }
 }
