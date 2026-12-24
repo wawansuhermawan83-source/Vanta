@@ -2,6 +2,7 @@ package dev.vanta.virtualgyro
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -643,18 +644,18 @@ class MainActivity : Activity(), SensorEventListener {
         val motionText = if (!diagnosticMotionDetected) {
             "Gerakan belum terdeteksi. Ulangi dan gerakkan HP setelah baseline."
         } else if (diagnosticRecoveryMs >= 0L) {
-            "Waktu kembali stabil: \${diagnosticRecoveryMs} ms setelah gerakan terakhir."
+            "Waktu kembali stabil: ${diagnosticRecoveryMs} ms setelah gerakan terakhir."
         } else {
             "Kondisi stabil belum tercapai. Tahan HP diam lebih lama sebelum selesai."
         }
         val summary = String.format(
             Locale.US,
-            "SAMPEL: %d • FREKUENSI AKHIR: %.1f Hz\\n" +
-                "BASELINE DIAM |X| %.2f • PUNCAK %.1f °/s\\n" +
-                "BASELINE DIAM |Y| %.2f • PUNCAK %.1f °/s\\n" +
-                "BASELINE DIAM |Z| %.2f • PUNCAK %.1f °/s\\n" +
-                "PUNCAK SAAT GERAK X/Y/Z: %.1f / %.1f / %.1f °/s\\n" +
-                "%s\\n" +
+            "SAMPEL: %d • FREKUENSI AKHIR: %.1f Hz\n" +
+                "BASELINE DIAM |X| %.2f • PUNCAK %.1f °/s\n" +
+                "BASELINE DIAM |Y| %.2f • PUNCAK %.1f °/s\n" +
+                "BASELINE DIAM |Z| %.2f • PUNCAK %.1f °/s\n" +
+                "PUNCAK SAAT GERAK X/Y/Z: %.1f / %.1f / %.1f °/s\n" +
+                "%s\n" +
                 "CSV berisi data per sampel.",
             rows.size, actualSampleHz,
             avgX, diagnosticBaselinePeak[0],
