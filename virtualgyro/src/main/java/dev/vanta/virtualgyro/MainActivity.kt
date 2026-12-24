@@ -321,11 +321,11 @@ class MainActivity : Activity(), SensorEventListener {
 
         stillTestResults.text = String.format(
             Locale.US,
-            "SELESAI • %d sampel\\n" +
-                "RATA-RATA |X| %.1f °/s • PUNCAK %.1f °/s\\n" +
-                "RATA-RATA |Y| %.1f °/s • PUNCAK %.1f °/s\\n" +
-                "RATA-RATA |Z| %.1f °/s • PUNCAK %.1f °/s\\n" +
-                "DRIFT ORIENTASI: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\\n\\n" +
+            "SELESAI • %d sampel\n" +
+                "RATA-RATA |X| %.1f °/s • PUNCAK %.1f °/s\n" +
+                "RATA-RATA |Y| %.1f °/s • PUNCAK %.1f °/s\n" +
+                "RATA-RATA |Z| %.1f °/s • PUNCAK %.1f °/s\n" +
+                "DRIFT ORIENTASI: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\n\n" +
                 "Estimasi dari perubahan quaternion, bukan gyro fisik.",
             stillTestSampleCount,
             avgX, stillTestPeakAbs[0],
@@ -365,11 +365,11 @@ class MainActivity : Activity(), SensorEventListener {
         sensorDetails.text = buildString {
             append("Accelerometer: ")
             append(accelerometer?.name ?: "tidak tersedia")
-            append("\\nMagnetometer: ")
+            append("\nMagnetometer: ")
             append(magnetometer?.name ?: "tidak tersedia")
-            append("\\n\\nEstimasi laju dari selisih quaternion, filter 45 ms.")
-            append("\\nSumbu laju X/Y/Z adalah sumbu lokal perangkat.")
-            append("\\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
+            append("\n\nEstimasi laju dari selisih quaternion, filter 45 ms.")
+            append("\nSumbu laju X/Y/Z adalah sumbu lokal perangkat.")
+            append("\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
         }
     }
 
@@ -486,7 +486,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(space(18))
         root.addView(text(
-            "CATATAN TEKNIS\\n" +
+            "CATATAN TEKNIS\n" +
                 "Orientasi diperoleh dari accelerometer + magnetometer. Laju X/Y/Z " +
                 "dihitung dari perubahan quaternion dengan smoothing ringan 45 ms. " +
                 "Ini menghindari diferensiasi sudut Euler untuk laju, tetapi tetap " +
