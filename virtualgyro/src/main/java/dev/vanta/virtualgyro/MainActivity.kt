@@ -21,15 +21,16 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Locale
-import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.sqrt
 
 /**
  * Standalone orientation estimator for devices without a physical gyroscope.
  *
- * Accelerometer + magnetometer can estimate device orientation. They cannot
- * measure true angular velocity, so the displayed degrees/second values are
- * differentiated orientation estimates and must never be presented as a real
- * TYPE_GYROSCOPE sensor stream.
+ * Accelerometer + magnetometer estimate orientation only. The displayed
+ * degrees/second values are filtered derivatives of orientation, never a
+ * physical TYPE_GYROSCOPE data stream.
  */
 class MainActivity : Activity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
@@ -40,13 +41,21 @@ class MainActivity : Activity(), SensorEventListener {
     private var gravityValues: FloatArray? = null
     private var magneticValues: FloatArray? = null
 
-    private var previousAngles: FloatArray? = null
+    private var filteredAngles: FloatArray? = null
     private var previousTimeNs: Long = 0L
     private var lastUiTimeNs: Long = 0L
     private val estimatedRates = FloatArray(3)
     private var gain = 1.0f
     private var latestAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
     private var hasOrientation = false
+
+    private var stillTestRunning = false
+    private var stillTestStartNs = 0L
+    private var stillTestStartAngles: FloatArray? = null
+    private var stillTestSampleCount = 0
+    private val stillTestAbsSums = DoubleArray(3)
+    private val stillTestPeakAbs = FloatArray(3)
+    private var stillTestLastCountdown = -1
 
     private lateinit var sensorStatus: TextView
     private lateinit var accuracyStatus: TextView
@@ -58,6 +67,8 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var rollRateValue: TextView
     private lateinit var gainValue: TextView
     private lateinit var sensorDetails: TextView
+    private lateinit var stillTestButton: Button
+    private lateinit var stillTestResults: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,6 +92,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         sensorManager.unregisterListener(this)
+        if (stillTestRunning) cancelStillTest("Uji dibatalkan karena aplikasi tidak aktif.")
         super.onPause()
     }
 
@@ -104,38 +116,136 @@ class MainActivity : Activity(), SensorEventListener {
         val magnetic = magneticValues ?: return
         val rotation = FloatArray(9)
         val inclination = FloatArray(9)
-        if (!SensorManager.getRotationMatrix(rotation, inclination, gravity, magnetic)) {
-            return
-        }
+        if (!SensorManager.getRotationMatrix(rotation, inclination, gravity, magnetic)) return
 
         val radians = SensorManager.getOrientation(rotation, FloatArray(3))
-        val angles = FloatArray(3) { (radians[it] * 180f / PI.toFloat()) }
-        angles[0] = normalize360(angles[0])
+        val rawAngles = FloatArray(3) {
+            radians[it] * 180f / Math.PI.toFloat()
+        }
+        rawAngles[0] = normalize360(rawAngles[0])
 
         val now = SystemClock.elapsedRealtimeNanos()
-        val previous = previousAngles
-        if (previous != null && previousTimeNs > 0L) {
-            val elapsedSeconds = ((now - previousTimeNs) / 1_000_000_000f)
-                .coerceIn(0.005f, 0.5f)
-            for (index in 0..2) {
-                val delta = shortestAngleDelta(previous[index], angles[index])
-                val rawRate = delta / elapsedSeconds
-                // Smooth the derivative to make the prototype readable.
-                estimatedRates[index] = estimatedRates[index] * 0.78f + rawRate * 0.22f
+        val previous = filteredAngles
+        val filtered = FloatArray(3)
+
+        if (previous == null || previousTimeNs == 0L) {
+            for (i in 0..2) filtered[i] = rawAngles[i]
+            estimatedRates.fill(0f)
+        } else {
+            val dt = ((now - previousTimeNs) / 1_000_000_000f).coerceIn(0.01f, 0.25f)
+            for (i in 0..2) {
+                val timeConstant = if (i == 0) 0.55f else 0.22f
+                val angleAlpha = (1f - exp(-dt / timeConstant)).coerceIn(0.01f, 1f)
+                val delta = shortestAngleDelta(previous[i], rawAngles[i])
+                filtered[i] = wrapAngle(previous[i] + delta * angleAlpha)
+
+                var targetRate = shortestAngleDelta(previous[i], filtered[i]) / dt
+                val deadband = if (i == 0) 1.8f else 0.8f
+                if (abs(targetRate) < deadband) targetRate = 0f
+
+                // Reject implausible single-sample magnetic/orientation spikes.
+                targetRate = targetRate.coerceIn(-240f, 240f)
+                val rateAlpha = (1f - exp(-dt / 0.32f)).coerceIn(0.01f, 1f)
+                estimatedRates[i] += (targetRate - estimatedRates[i]) * rateAlpha
+                if (abs(estimatedRates[i]) < 0.35f) estimatedRates[i] = 0f
             }
         }
-        previousAngles = angles
+
+        filteredAngles = filtered
         previousTimeNs = now
         hasOrientation = true
+        captureStillTestSample(now, filtered)
 
         if (now - lastUiTimeNs >= 100_000_000L) {
             lastUiTimeNs = now
-            val angleCopy = angles.clone()
+            val angleCopy = filtered.clone()
             val rateCopy = estimatedRates.clone()
-            mainHandler.post {
-                renderValues(angleCopy, rateCopy)
-            }
+            mainHandler.post { renderValues(angleCopy, rateCopy) }
         }
+    }
+
+    private fun captureStillTestSample(now: Long, angles: FloatArray) {
+        if (!stillTestRunning) return
+
+        stillTestSampleCount++
+        for (i in 0..2) {
+            val value = abs(estimatedRates[i])
+            stillTestAbsSums[i] += value.toDouble()
+            if (value > stillTestPeakAbs[i]) stillTestPeakAbs[i] = value
+        }
+
+        val elapsed = now - stillTestStartNs
+        if (elapsed >= TEST_DURATION_NS) {
+            finishStillTest(angles)
+            return
+        }
+
+        val secondsLeft = ((TEST_DURATION_NS - elapsed + 999_999_999L) /
+            1_000_000_000L).toInt().coerceAtLeast(0)
+        if (secondsLeft != stillTestLastCountdown) {
+            stillTestLastCountdown = secondsLeft
+            stillTestButton.text = "UJI BERJALAN • $secondsLeft DETIK"
+        }
+    }
+
+    private fun startStillTest() {
+        val current = filteredAngles
+        if (!hasOrientation || current == null) {
+            stillTestResults.text = "Sensor belum siap. Tunggu sampai pembacaan aktif."
+            return
+        }
+        stillTestAbsSums.fill(0.0)
+        stillTestPeakAbs.fill(0f)
+        stillTestSampleCount = 0
+        stillTestStartAngles = current.clone()
+        stillTestStartNs = SystemClock.elapsedRealtimeNanos()
+        stillTestLastCountdown = -1
+        stillTestRunning = true
+        stillTestButton.isEnabled = false
+        stillTestButton.text = "UJI BERJALAN • 10 DETIK"
+        stillTestResults.text =
+            "Letakkan ponsel di permukaan datar. Jangan disentuh atau digerakkan selama 10 detik."
+    }
+
+    private fun finishStillTest(finalAngles: FloatArray) {
+        val start = stillTestStartAngles
+        stillTestRunning = false
+        stillTestButton.isEnabled = true
+        stillTestButton.text = "ULANGI UJI DIAM 10 DETIK"
+
+        if (start == null || stillTestSampleCount == 0) {
+            stillTestResults.text = "Data uji tidak cukup. Silakan ulangi."
+            return
+        }
+
+        val avgYaw = stillTestAbsSums[0] / stillTestSampleCount
+        val avgPitch = stillTestAbsSums[1] / stillTestSampleCount
+        val avgRoll = stillTestAbsSums[2] / stillTestSampleCount
+        val yawDrift = shortestAngleDelta(start[0], finalAngles[0])
+        val pitchDrift = shortestAngleDelta(start[1], finalAngles[1])
+        val rollDrift = shortestAngleDelta(start[2], finalAngles[2])
+
+        stillTestResults.text = String.format(
+            Locale.US,
+            "SELESAI • %d sampel\\n" +
+                "RATA-RATA |YAW|   %.1f °/s   • PUNCAK %.1f °/s\\n" +
+                "RATA-RATA |PITCH| %.1f °/s   • PUNCAK %.1f °/s\\n" +
+                "RATA-RATA |ROLL|  %.1f °/s   • PUNCAK %.1f °/s\\n" +
+                "PERUBAHAN SUDUT: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\\n\\n" +
+                "Ini statistik estimasi orientasi, bukan pengukuran gyro fisik.",
+            stillTestSampleCount,
+            avgYaw, stillTestPeakAbs[0],
+            avgPitch, stillTestPeakAbs[1],
+            avgRoll, stillTestPeakAbs[2],
+            yawDrift, pitchDrift, rollDrift
+        )
+    }
+
+    private fun cancelStillTest(message: String) {
+        stillTestRunning = false
+        stillTestButton.isEnabled = true
+        stillTestButton.text = "UJI DIAM 10 DETIK"
+        stillTestResults.text = message
     }
 
     private fun renderValues(angles: FloatArray, rates: FloatArray) {
@@ -162,9 +272,10 @@ class MainActivity : Activity(), SensorEventListener {
         sensorDetails.text = buildString {
             append("Accelerometer: ")
             append(accelerometer?.name ?: "tidak tersedia")
-            append("\nMagnetometer: ")
+            append("\\nMagnetometer: ")
             append(magnetometer?.name ?: "tidak tersedia")
-            append("\n\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
+            append("\\n\\nFilter sudut melingkar + peredam laju estimasi aktif.")
+            append("\\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
         }
     }
 
@@ -186,7 +297,7 @@ class MainActivity : Activity(), SensorEventListener {
             setPadding(0, dp(7), 0, dp(6))
         })
         root.addView(text(
-            "Prototipe estimasi orientasi dari accelerometer + magnetometer.",
+            "Estimasi orientasi dengan filter noise untuk perangkat tanpa gyro fisik.",
             13, Color.rgb(170, 170, 170), false
         ))
         root.addView(space(18))
@@ -213,9 +324,32 @@ class MainActivity : Activity(), SensorEventListener {
         rollRateValue = addMetric(rateCard, "ROLL EST.", "— °/s")
         root.addView(rateCard)
 
-        root.addView(sectionTitle("SENSITIVITAS TAMPILAN"))
+        root.addView(sectionTitle("UJI DIAM 10 DETIK"))
+        val testCard = card()
+        testCard.addView(text(
+            "Letakkan ponsel di permukaan datar dan jangan disentuh selama pengujian.",
+            12, Color.LTGRAY, false
+        ))
+        stillTestButton = Button(this).apply {
+            text = "UJI DIAM 10 DETIK"
+            isAllCaps = false
+            setTextColor(Color.BLACK)
+            setBackgroundColor(Color.WHITE)
+            setOnClickListener { startStillTest() }
+        }
+        testCard.addView(stillTestButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        ).apply { topMargin = dp(10) })
+        stillTestResults = text(
+            "Hasil pengujian akan muncul di sini.",
+            12, Color.rgb(210, 210, 210), false
+        ).apply { setPadding(0, dp(12), 0, 0) }
+        testCard.addView(stillTestResults)
+        root.addView(testCard)
+
+        root.addView(sectionTitle("GAIN TAMPILAN"))
         val gainCard = card()
-        gainValue = text("Gain: 1.00x", 13, Color.WHITE, true)
+        gainValue = text("Gain tampilan: 1.00x", 13, Color.WHITE, true)
         gainCard.addView(gainValue)
         val seek = SeekBar(this).apply {
             max = 150
@@ -223,7 +357,7 @@ class MainActivity : Activity(), SensorEventListener {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
                     gain = 0.5f + value / 100f
-                    gainValue.text = String.format(Locale.US, "Gain: %.2fx", gain)
+                    gainValue.text = String.format(Locale.US, "Gain tampilan: %.2fx", gain)
                 }
                 override fun onStartTrackingTouch(bar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(bar: SeekBar?) = Unit
@@ -238,7 +372,7 @@ class MainActivity : Activity(), SensorEventListener {
             setTextColor(Color.BLACK)
             setBackgroundColor(Color.WHITE)
             setOnClickListener {
-                previousAngles = null
+                filteredAngles = null
                 previousTimeNs = 0L
                 estimatedRates.fill(0f)
                 yawRateValue.text = "0.0 °/s"
@@ -258,11 +392,12 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(space(18))
         root.addView(text(
-            "CATATAN TEKNIS\n" +
-                "Nilai orientasi dihitung dari medan gravitasi dan magnet bumi. " +
-                "Laju putaran di atas hanya turunan perubahan sudut, bukan keluaran " +
-                "sensor gyroscope fisik. Aplikasi ini tidak membuat sensor sistem, " +
-                "tidak mengubah Android Sensor HAL, dan tidak mengaktifkan gyro PUBG.",
+            "CATATAN TEKNIS\\n" +
+                "Orientasi dihitung dari accelerometer dan magnetometer. Filter dapat " +
+                "mengurangi noise tetapi juga menambah keterlambatan. Laju putaran " +
+                "adalah turunan sudut yang sudah difilter, bukan keluaran gyroscope " +
+                "fisik. Aplikasi ini tidak membuat sensor sistem, tidak mengubah " +
+                "Android Sensor HAL, dan tidak mengaktifkan gyro PUBG.",
             12, Color.rgb(170, 170, 170), false
         ))
     }
@@ -320,6 +455,13 @@ class MainActivity : Activity(), SensorEventListener {
         return result
     }
 
+    private fun wrapAngle(value: Float): Float {
+        var result = value % 360f
+        if (result > 180f) result -= 360f
+        if (result < -180f) result += 360f
+        return result
+    }
+
     private fun shortestAngleDelta(from: Float, to: Float): Float {
         var delta = (to - from) % 360f
         if (delta > 180f) delta -= 360f
@@ -342,5 +484,9 @@ class MainActivity : Activity(), SensorEventListener {
             else -> "belum diketahui"
         }
         return "Akurasi magnetometer: $label"
+    }
+
+    companion object {
+        private const val TEST_DURATION_NS = 10_000_000_000L
     }
 }
