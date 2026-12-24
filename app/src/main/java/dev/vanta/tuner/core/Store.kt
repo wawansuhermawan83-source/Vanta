@@ -205,6 +205,16 @@ class Store private constructor(context: Context) {
     fun commandMode(): String = prefs.getString("game_cmd_mode", "DEFAULT") ?: "DEFAULT"
     fun commandMode(mode: String) = prefs.edit().putString("game_cmd_mode", mode).apply()
 
+    /** Package whose Custom Mode downscale should be automatically restored while the guard runs. */
+    var gameGuardPackage: String?
+        get() = prefs.getString("game_scale_guard_package", null)
+        set(value) {
+            val edit = prefs.edit()
+            if (value.isNullOrBlank()) edit.remove("game_scale_guard_package")
+            else edit.putString("game_scale_guard_package", value)
+            edit.apply()
+        }
+
     // ---------- settings database snapshots ----------
 
     fun saveDbSnapshot(id: String, label: String, time: Long, data: String) {
