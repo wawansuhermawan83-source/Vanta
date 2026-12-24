@@ -460,11 +460,11 @@ class MainActivity : Activity(), SensorEventListener {
         val rollDrift = shortestAngleDelta(start[2], finalAngles[2])
         val result = String.format(
             Locale.US,
-            "SELESAI • %d sampel • %.1f Hz\\n" +
-                "RATA-RATA |X| %.1f °/s • PUNCAK %.1f °/s\\n" +
-                "RATA-RATA |Y| %.1f °/s • PUNCAK %.1f °/s\\n" +
-                "RATA-RATA |Z| %.1f °/s • PUNCAK %.1f °/s\\n" +
-                "DRIFT: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\\n\\n" +
+            "SELESAI • %d sampel • %.1f Hz\n" +
+                "RATA-RATA |X| %.1f °/s • PUNCAK %.1f °/s\n" +
+                "RATA-RATA |Y| %.1f °/s • PUNCAK %.1f °/s\n" +
+                "RATA-RATA |Z| %.1f °/s • PUNCAK %.1f °/s\n" +
+                "DRIFT: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\n\n" +
                 "Estimasi orientasi, bukan gyro fisik.",
             stillTestSampleCount, actualSampleHz,
             avgX, stillTestPeakAbs[0],
@@ -511,11 +511,11 @@ class MainActivity : Activity(), SensorEventListener {
         sensorDetails.text = buildString {
             append("Sumber utama: ")
             append(geomagneticRotationSensor?.name ?: "tidak tersedia")
-            append("\\nSumber aktif: ")
+            append("\nSumber aktif: ")
             append(activeSource)
-            append("\\nFallback: hanya memproses pasangan sampel baru dengan selisih waktu maksimal 60 ms.")
-            append("\\nLaju X/Y/Z dihitung dari quaternion relatif.")
-            append("\\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
+            append("\nFallback: hanya memproses pasangan sampel baru dengan selisih waktu maksimal 60 ms.")
+            append("\nLaju X/Y/Z dihitung dari quaternion relatif.")
+            append("\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
         }
     }
 
@@ -652,7 +652,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(space(18))
         root.addView(text(
-            "CATATAN TEKNIS\\n" +
+            "CATATAN TEKNIS\n" +
                 "Versi ini memakai Samsung Geomagnetic Rotation Vector bila tersedia. " +
                 "Fallback memasangkan sampel accelerometer dan magnetometer berdasarkan " +
                 "timestamp agar data magnetometer lama tidak dipakai berulang. Median " +
