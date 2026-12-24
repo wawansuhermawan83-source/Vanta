@@ -67,6 +67,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var rateHistoryCount = 0
     private var rateHistoryIndex = 0
     private val estimatedRates = FloatArray(3)
+    // Hysteresis state is updated only on the sensor callback thread.
+    private var motionActive = false
+    private var motionCandidateSinceNs = 0L
+    private var restCandidateSinceNs = 0L
 
     @Volatile private var hasOrientation = false
     @Volatile private var actualSampleHz = 0f
@@ -95,6 +99,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var diagnosticMotionDetected = false
     private var diagnosticLastMovingNs = 0L
     private var diagnosticStableSinceNs = 0L
+    private var diagnosticMoveCandidateSinceNs = 0L
     private var diagnosticRecoveryMs = -1L
     @Volatile private var diagnosticCsv = ""
 
@@ -295,7 +300,7 @@ class MainActivity : Activity(), SensorEventListener {
             val dt = (timestampNs - previousTimestampNs) / 1_000_000_000f
             if (dt in MIN_SAMPLE_DT_SECONDS..MAX_SAMPLE_DT_SECONDS) {
                 updateSampleFrequency(dt)
-                estimateAngularRates(previous, currentQuaternion, dt)
+                estimateAngularRates(previous, currentQuaternion, dt, timestampNs)
             } else {
                 clearRateHistory()
                 estimatedRates.fill(0f)
@@ -340,7 +345,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun estimateAngularRates(
         previous: Quaternion,
         current: Quaternion,
-        dt: Float
+        dt: Float,
+        timestampNs: Long
     ) {
         var delta = previous.conjugate() * current
         if (delta.w < 0f) delta = delta.negated()
@@ -376,23 +382,41 @@ class MainActivity : Activity(), SensorEventListener {
                 medianRates[1] * medianRates[1] +
                 medianRates[2] * medianRates[2]
         )
-        // Faster response while moving; a little more smoothing near rest.
-        val timeConstant = if (magnitude >= MOTION_THRESHOLD_DEG_PER_SEC) {
-            MOVING_SMOOTHING_SECONDS
-        } else {
-            REST_SMOOTHING_SECONDS
-        }
-        val alpha = (1f - exp(-dt / timeConstant)).coerceIn(0.02f, 1f)
-        for (axis in 0..2) {
-            val target = if (abs(medianRates[axis]) < RATE_ZERO_THRESHOLD) {
-                0f
+
+        // Require sustained evidence before changing filter modes.
+        if (!motionActive) {
+            if (magnitude >= MOTION_ENTER_DEG_PER_SEC) {
+                if (motionCandidateSinceNs == 0L) motionCandidateSinceNs = timestampNs
+                if (timestampNs - motionCandidateSinceNs >= MOTION_ENTER_HOLD_NS) {
+                    motionActive = true
+                    restCandidateSinceNs = 0L
+                }
             } else {
-                medianRates[axis]
+                motionCandidateSinceNs = 0L
             }
+        } else {
+            if (magnitude <= MOTION_EXIT_DEG_PER_SEC) {
+                if (restCandidateSinceNs == 0L) restCandidateSinceNs = timestampNs
+                if (timestampNs - restCandidateSinceNs >= MOTION_EXIT_HOLD_NS) {
+                    motionActive = false
+                    motionCandidateSinceNs = 0L
+                }
+            } else {
+                restCandidateSinceNs = 0L
+            }
+        }
+
+        val timeConstant = if (motionActive) MOVING_SMOOTHING_SECONDS else REST_SMOOTHING_SECONDS
+        val alpha = (1f - exp(-dt / timeConstant)).coerceIn(0.01f, 1f)
+        for (axis in 0..2) {
+            val axisMagnitude = abs(medianRates[axis])
+            val target = if (
+                axisMagnitude < RATE_ZERO_THRESHOLD ||
+                (!motionActive && axisMagnitude < REST_AXIS_NOISE_GATE_DEG_PER_SEC)
+            ) 0f else medianRates[axis]
+
             estimatedRates[axis] += (target - estimatedRates[axis]) * alpha
-            if (abs(estimatedRates[axis]) < RATE_DISPLAY_ZERO_THRESHOLD) {
-                estimatedRates[axis] = 0f
-            }
+            if (abs(estimatedRates[axis]) < RATE_DISPLAY_ZERO_THRESHOLD) estimatedRates[axis] = 0f
         }
     }
 
@@ -575,6 +599,8 @@ class MainActivity : Activity(), SensorEventListener {
         diagnosticLastMovingNs = 0L
         diagnosticStableSinceNs = 0L
         diagnosticRecoveryMs = -1L
+        diagnosticMoveCandidateSinceNs = 0L
+        diagnosticStableSinceNs = 0L
         diagnosticStartNs = previousTimestampNs
         diagnosticCsv = ""
         diagnosticRecording = true
@@ -608,27 +634,33 @@ class MainActivity : Activity(), SensorEventListener {
         } else if (!diagnosticMotionDetected) {
             phase = "WAIT_MOVE"
             if (magnitude >= DIAGNOSTIC_MOTION_ON_DEG_PER_SEC) {
-                diagnosticMotionDetected = true
-                diagnosticLastMovingNs = timestampNs
-                phase = "MOVING"
-                for (axis in 0..2) diagnosticMotionPeak[axis] = abs(rates[axis])
+                if (diagnosticMoveCandidateSinceNs == 0L) diagnosticMoveCandidateSinceNs = timestampNs
+                if (timestampNs - diagnosticMoveCandidateSinceNs >= DIAGNOSTIC_MOTION_CONFIRM_NS) {
+                    diagnosticMotionDetected = true
+                    diagnosticLastMovingNs = timestampNs
+                    diagnosticStableSinceNs = 0L
+                    phase = "MOVING"
+                }
+            } else {
+                diagnosticMoveCandidateSinceNs = 0L
             }
-        } else if (diagnosticRecoveryMs < 0L) {
-            phase = "MOVING"
+        } else {
             for (axis in 0..2) {
                 val value = abs(rates[axis])
                 if (value > diagnosticMotionPeak[axis]) diagnosticMotionPeak[axis] = value
             }
+
             if (magnitude >= DIAGNOSTIC_MOTION_OFF_DEG_PER_SEC) {
                 diagnosticLastMovingNs = timestampNs
                 diagnosticStableSinceNs = 0L
+                diagnosticRecoveryMs = -1L
+                phase = "MOVING"
             } else if (magnitude <= DIAGNOSTIC_SETTLED_DEG_PER_SEC) {
                 if (diagnosticStableSinceNs == 0L) diagnosticStableSinceNs = timestampNs
                 phase = "SETTLING"
                 if (timestampNs - diagnosticStableSinceNs >= DIAGNOSTIC_SETTLE_HOLD_NS) {
                     diagnosticRecoveryMs =
-                        (diagnosticStableSinceNs - diagnosticLastMovingNs).coerceAtLeast(0L) /
-                            1_000_000L
+                        (diagnosticStableSinceNs - diagnosticLastMovingNs).coerceAtLeast(0L) / 1_000_000L
                     phase = "SETTLED"
                     mainHandler.post {
                         diagnosticStatus.text = "Gerakan terdeteksi; estimasi kembali stabil."
@@ -636,10 +668,8 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             } else {
                 diagnosticStableSinceNs = 0L
-                phase = "SETTLING"
+                phase = if (diagnosticRecoveryMs >= 0L) "POST_SETTLE" else "SETTLING"
             }
-        } else {
-            phase = "POST_SETTLE"
         }
 
         diagnosticRows.add(
@@ -903,6 +933,9 @@ class MainActivity : Activity(), SensorEventListener {
                     previousTimestampNs = 0L
                     actualSampleHz = 0f
                     estimatedRates.fill(0f)
+                    motionActive = false
+                    motionCandidateSinceNs = 0L
+                    restCandidateSinceNs = 0L
                     clearRateHistory()
                     mainHandler.post {
                         xRateValue.text = "0.0 °/s"
@@ -928,8 +961,8 @@ class MainActivity : Activity(), SensorEventListener {
                 "Versi ini memakai Samsung Geomagnetic Rotation Vector bila tersedia. " +
                 "Fallback memasangkan sampel accelerometer dan magnetometer berdasarkan " +
                 "timestamp agar data magnetometer lama tidak dipakai berulang. Median " +
-                "3 sampel menekan lonjakan tunggal; filter adaptif lebih cepat saat " +
-                "bergerak dan lebih halus saat laju rendah. Ini tetap estimasi orientasi, " +
+                "9 sampel dan histeresis menekan lonjakan singkat; filter lebih cepat " +
+                "setelah gerakan terkonfirmasi dan lebih halus saat diam. Ini tetap estimasi orientasi, " +
                 "bukan gyro fisik. Aplikasi tidak membuat sensor sistem atau mengaktifkan PUBG.",
             12, Color.rgb(170, 170, 170), false
         ))
@@ -1006,21 +1039,26 @@ class MainActivity : Activity(), SensorEventListener {
         private const val MAX_SENSOR_PAIR_SKEW_NS = 60_000_000L
         private const val MIN_SAMPLE_DT_SECONDS = 0.001f
         private const val MAX_SAMPLE_DT_SECONDS = 0.25f
-        private const val RATE_MEDIAN_WINDOW = 7
-        private const val MOVING_SMOOTHING_SECONDS = 0.055f
-        private const val REST_SMOOTHING_SECONDS = 0.28f
-        private const val MOTION_THRESHOLD_DEG_PER_SEC = 12.0f
-        private const val RATE_ZERO_THRESHOLD = 3.5f
+        private const val RATE_MEDIAN_WINDOW = 9
+        private const val MOVING_SMOOTHING_SECONDS = 0.045f
+        private const val REST_SMOOTHING_SECONDS = 0.32f
+        private const val MOTION_ENTER_DEG_PER_SEC = 14.0f
+        private const val MOTION_EXIT_DEG_PER_SEC = 5.5f
+        private const val MOTION_ENTER_HOLD_NS = 80_000_000L
+        private const val MOTION_EXIT_HOLD_NS = 280_000_000L
+        private const val RATE_ZERO_THRESHOLD = 3.8f
+        private const val REST_AXIS_NOISE_GATE_DEG_PER_SEC = 5.0f
         private const val RATE_DISPLAY_ZERO_THRESHOLD = 0.8f
         private const val MAX_RATE_DEG_PER_SEC = 720f
         private const val SAMPLE_RATE_EMA_ALPHA = 0.15f
         private const val QUATERNION_EPSILON = 1e-6f
         private const val CSV_CREATE_REQUEST = 4501
         private const val DIAGNOSTIC_BASELINE_NS = 2_500_000_000L
-        private const val DIAGNOSTIC_MOTION_ON_DEG_PER_SEC = 8.0f
-        private const val DIAGNOSTIC_MOTION_OFF_DEG_PER_SEC = 4.0f
-        private const val DIAGNOSTIC_SETTLED_DEG_PER_SEC = 2.5f
-        private const val DIAGNOSTIC_SETTLE_HOLD_NS = 450_000_000L
+        private const val DIAGNOSTIC_MOTION_ON_DEG_PER_SEC = 12.0f
+        private const val DIAGNOSTIC_MOTION_OFF_DEG_PER_SEC = 6.0f
+        private const val DIAGNOSTIC_SETTLED_DEG_PER_SEC = 3.2f
+        private const val DIAGNOSTIC_MOTION_CONFIRM_NS = 80_000_000L
+        private const val DIAGNOSTIC_SETTLE_HOLD_NS = 650_000_000L
         private const val DIAGNOSTIC_MAX_ROWS = 15_000
     }
 }
