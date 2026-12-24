@@ -179,7 +179,7 @@ class GameTools(private val store: Store) {
         }
         // Some ROMs expose a second, runtime-oriented view through dumpsys game.
         // If it reports a different scale, do not treat the stored intervention as active.
-        val dumpScale = Regex("""Scaling:\\s*([0-9]+(?:\\.[0-9]+)?)""")
+        val dumpScale = Regex("""Scaling:\s*([0-9]+(?:\.[0-9]+)?)""")
             .find(after.dump)?.groupValues?.getOrNull(1)?.toFloatOrNull()
         val runtimeConflict = dumpScale != null && kotlin.math.abs(dumpScale - expectedScale) > 0.001f
         val verified = configMatches && !runtimeConflict
