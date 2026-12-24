@@ -171,22 +171,37 @@ class GameTools(private val store: Store) {
         }
         delay(200)
         val after = read(cfg.pkg)
-        val expectedScale = if (cfg.downscale == 1f) "Scaling:1.0" else "Scaling:${cfg.downscale}"
-        val verified = when (mode) {
-            CommandMode.DEFAULT -> after.configs.contains(expectedScale)
+        val expectedScale = cfg.downscale
+        val configMatches = when (mode) {
+            CommandMode.DEFAULT -> after.configs.contains("Scaling:${cfg.downscale}")
             CommandMode.ALTERNATIVE -> after.overlay.contains("downscale=${cfg.downscale}") ||
-                after.configs.contains(expectedScale)
+                after.configs.contains("Scaling:${cfg.downscale}")
         }
+        // Some ROMs expose a second, runtime-oriented view through dumpsys game.
+        // If it reports a different scale, do not treat the stored intervention as active.
+        val dumpScale = Regex("""Scaling:\\s*([0-9]+(?:\\.[0-9]+)?)""")
+            .find(after.dump)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val runtimeConflict = dumpScale != null && kotlin.math.abs(dumpScale - expectedScale) > 0.001f
+        val verified = configMatches && !runtimeConflict
         if (verified) store.saveGameConfig(cfg)
+        val status = when {
+            runtimeConflict -> "stored config conflicts with GAME DUMP (runtime scaling not verified)"
+            verified && dumpScale != null -> "config and GAME DUMP agree"
+            verified -> "config stored; runtime scaling is not exposed by this ROM"
+            else -> "not verified"
+        }
         store.addLog(
-            "Game ${cfg.pkg}: ${if (verified) "verified" else "not verified"}" +
-                " (${mode.label}) ${cfg.overlayValue()}",
+            "Game ${cfg.pkg}: $status (${mode.label}) ${cfg.overlayValue()}",
             verified
         )
         GameOutcome(
-            true,
-            if (verified) "Config applied and read back." else
-                "Android did not confirm the requested scale. The config was not saved as active.",
+            !runtimeConflict,
+            when {
+                runtimeConflict -> "Config is stored as ${cfg.downscale}, but GAME DUMP reports Scaling:$dumpScale. Runtime scaling is not verified; config was not saved as active."
+                verified && dumpScale != null -> "Config stored and GAME DUMP matches the requested scaling."
+                verified -> "Config stored and read back. This ROM does not expose runtime scaling, so active rendering cannot be confirmed."
+                else -> "Android did not confirm the requested scale. The config was not saved as active."
+            },
             after
         )
     }
