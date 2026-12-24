@@ -97,6 +97,24 @@ fun GamesScreen(vm: VantaViewModel) {
                         VantaButton("APPLY", { vm.requestApplyGame() }, Modifier.weight(1f), compact = true)
                         VantaButton("RESET", { vm.requestResetGame() }, Modifier.weight(1f), compact = true, filled = false)
                     }
+                    if (vm.gameReadback.modes.contains("custom", ignoreCase = true) && vm.gameConfig.downscale < 1f) {
+                        Spacer(Modifier.height(7.dp))
+                        VantaButton(
+                            if (vm.gameGuardEnabled) "STOP SCALE GUARD" else "KEEP SCALE AFTER GAME",
+                            {
+                                if (vm.gameGuardEnabled) vm.disableGameScaleGuard()
+                                else vm.enableGameScaleGuard()
+                            },
+                            Modifier.fillMaxWidth(),
+                            compact = true,
+                            filled = vm.gameGuardEnabled
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Mono(
+                            "Optional foreground service checks Custom Mode every 12 seconds and restores the saved scale if the ROM resets it. Requires Shizuku/root and an ongoing notification.",
+                            color = c.faint, size = 7.sp, maxLines = 3
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     VantaButton("READ BACK FROM DEVICE", { vm.refreshGameReadback() }, Modifier.fillMaxWidth(),
                         compact = true, filled = false)
@@ -264,8 +282,14 @@ private fun ConfigEditor(vm: VantaViewModel, cfg: AppGameConfig) {
         Mono("GAME MODE", color = c.faint, size = 8.sp)
         Spacer(Modifier.height(5.dp))
         Row(Modifier.fillMaxWidth()) {
-            (0..3).forEach { v ->
-                VantaChip(if (v == 0) "SYSTEM" else "MODE $v", cfg.mode == v,
+            val modeOptions = if (vm.gameReadback.modes.contains("custom", ignoreCase = true)) listOf(0, 4) else (0..3).toList()
+            modeOptions.forEach { v ->
+                val modeLabel = when (v) {
+                    0 -> "SYSTEM"
+                    4 -> "CUSTOM"
+                    else -> "MODE $v"
+                }
+                VantaChip(modeLabel, cfg.mode == v,
                     { vm.changeGameConfig { it.copy(mode = v) } })
                 Spacer(Modifier.width(4.dp))
             }
