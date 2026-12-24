@@ -735,7 +735,6 @@ class MainActivity : Activity(), SensorEventListener {
         private const val MIN_SAMPLE_DT_SECONDS = 0.001f
         private const val MAX_SAMPLE_DT_SECONDS = 0.25f
         private const val RATE_MEDIAN_WINDOW = 3
-        private const val RATE_SMOOTHING_UNUSED = 0.045f
         private const val MOVING_SMOOTHING_SECONDS = 0.035f
         private const val REST_SMOOTHING_SECONDS = 0.085f
         private const val MOTION_THRESHOLD_DEG_PER_SEC = 4.0f
