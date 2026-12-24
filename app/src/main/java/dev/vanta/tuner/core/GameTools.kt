@@ -133,16 +133,21 @@ class GameTools(private val store: Store) {
         if (Shell.refresh() == ShellMode.NONE) {
             return@withContext GameOutcome(false, "Start Shizuku or grant root first.")
         }
+        if (!cfg.pkg.matches(Regex("[A-Za-z0-9_.]+"))) {
+            return@withContext GameOutcome(false, "Invalid Android package name.")
+        }
+        if (cfg.downscale !in listOf(1f, 0.9f, 0.85f, 0.8f, 0.75f, 0.7f, 0.65f, 0.6f, 0.55f, 0.5f, 0.45f, 0.4f, 0.35f, 0.3f)) {
+            return@withContext GameOutcome(false, "Unsupported downscale value.")
+        }
         val before = read(cfg.pkg)
-        store.saveGameConfig(cfg)
         val cmds = mutableListOf<String>()
         when (mode) {
             CommandMode.DEFAULT -> {
-                cmds += "cmd game reset ${cfg.pkg} >/dev/null 2>&1 || true"
-                if (cfg.downscale != 1f) {
-                    cmds += "cmd game downscale ${cfg.downscale} ${cfg.pkg}"
-                }
-                if (cfg.fps > 0) cmds += "cmd game set --fps ${cfg.fps} ${cfg.pkg}"
+                // Android 17: use the supported custom intervention command.
+                // Do not reset first; reset can clear the selected game mode.
+                val scaleArg = if (cfg.downscale == 1f) "disable" else cfg.downscale.toString()
+                val fpsArg = if (cfg.fps > 0) " --fps ${cfg.fps}" else ""
+                cmds += "cmd game set --downscale $scaleArg$fpsArg ${cfg.pkg}"
                 if (cfg.mode > 0) cmds += "cmd game mode ${cfg.mode} ${cfg.pkg}"
             }
             CommandMode.ALTERNATIVE -> {
@@ -166,19 +171,22 @@ class GameTools(private val store: Store) {
         }
         delay(200)
         val after = read(cfg.pkg)
+        val expectedScale = if (cfg.downscale == 1f) "Scaling:1.0" else "Scaling:${cfg.downscale}"
         val verified = when (mode) {
-            CommandMode.DEFAULT -> after.configs.isNotBlank() || after.dump.isNotBlank()
-            CommandMode.ALTERNATIVE -> after.overlay.contains("downscale=") || after.configs.isNotBlank()
+            CommandMode.DEFAULT -> after.configs.contains(expectedScale)
+            CommandMode.ALTERNATIVE -> after.overlay.contains("downscale=${cfg.downscale}") ||
+                after.configs.contains(expectedScale)
         }
+        if (verified) store.saveGameConfig(cfg)
         store.addLog(
-            "Game ${cfg.pkg}: ${if (verified) "verified" else "written, not observable"}" +
+            "Game ${cfg.pkg}: ${if (verified) "verified" else "not verified"}" +
                 " (${mode.label}) ${cfg.overlayValue()}",
             verified
         )
         GameOutcome(
             true,
             if (verified) "Config applied and read back." else
-                "Command succeeded but this ROM does not report the config back. The value was still written.",
+                "Android did not confirm the requested scale. The config was not saved as active.",
             after
         )
     }
@@ -201,13 +209,15 @@ class GameTools(private val store: Store) {
         if (Shell.refresh() == ShellMode.NONE) {
             return@withContext GameOutcome(false, "Start Shizuku or grant root first.")
         }
+        if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) {
+            return@withContext GameOutcome(false, "Invalid Android package name.")
+        }
         val before = read(pkg)
         val pkgs = before.anglePkgs.split(';').map { it.trim() }.filter { it.isNotEmpty() && it != "null" }.toMutableList()
         val vals = before.angleValues.split(';').map { it.trim() }.filter { it.isNotEmpty() && it != "null" }.toMutableList()
         val index = pkgs.indexOf(pkg)
         val commands = mutableListOf<String>(
             "cmd game reset $pkg >/dev/null 2>&1 || true",
-            "cmd game downscale 0 $pkg >/dev/null 2>&1 || true",
             "device_config delete game_overlay $pkg >/dev/null 2>&1 || true"
         )
         if (index >= 0) {
