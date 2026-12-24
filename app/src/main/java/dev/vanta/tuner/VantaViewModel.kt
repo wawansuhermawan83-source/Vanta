@@ -22,6 +22,8 @@ import dev.vanta.tuner.core.AppGameConfig
 import dev.vanta.tuner.core.CommandMode
 import dev.vanta.tuner.core.DeviceInfo
 import dev.vanta.tuner.core.GameReadback
+import dev.vanta.tuner.core.GameScaleGuardService
+import dev.vanta.tuner.core.parseCustomModeScale
 import dev.vanta.tuner.core.GameStore
 import dev.vanta.tuner.core.GameTools
 import dev.vanta.tuner.core.DnsPreset
@@ -179,6 +181,8 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
         if (store.commandMode() == "ALTERNATIVE") CommandMode.ALTERNATIVE else CommandMode.DEFAULT
     )
     var gameBusy by mutableStateOf(false)
+    var gameGuardEnabled by mutableStateOf(!store.gameGuardPackage.isNullOrBlank())
+        private set
     var romValues by mutableStateOf<Map<String, String>>(emptyMap())
     var romQuery by mutableStateOf("")
     var romDraftKey by mutableStateOf("global/game_driver_fps_limit")
@@ -202,6 +206,10 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 val mode = withContext(Dispatchers.IO) { Shell.detect() }
                 shellMode = mode
+                val savedGuardPackage = store.gameGuardPackage
+                if (mode != ShellMode.NONE && !savedGuardPackage.isNullOrBlank()) {
+                    GameScaleGuardService.start(getApplication(), savedGuardPackage)
+                }
                 val info = withContext(Dispatchers.IO) { reader.info() }
                 device = info
                 refreshRates = withContext(Dispatchers.IO) { reader.supportedRefreshRates() }
@@ -892,6 +900,7 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
     fun selectGame(app: AppEntry) {
         gameSelected = app
         gameConfig = store.gameConfig(app.pkg) ?: AppGameConfig(app.pkg, app.label)
+        gameGuardEnabled = store.gameGuardPackage == app.pkg
         gameReadback = GameReadback("", "", "", "", "", "")
         tab = Tab.GAMES
         if (shellMode != ShellMode.NONE) {
@@ -933,8 +942,9 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
                 if (cfg.downscale < 1f || cfg.angle) append("\n\nSome games break with a renderer or resolution override. Reset this app to return to defaults.")
             },
             command = if (gameCommandMode == CommandMode.DEFAULT)
-                "cmd game reset ${cfg.pkg}\ncmd game downscale ${cfg.downscale} ${cfg.pkg}\ncmd game set --fps ${cfg.fps} ${cfg.pkg}\ncmd game mode ${cfg.mode} ${cfg.pkg}"
-            else "device_config put game_overlay ${cfg.pkg} '${cfg.overlayValue()}'\ncmd game mode ${cfg.mode} ${cfg.pkg}",
+                "cmd game set ${if (cfg.mode == 4) "--mode 4 " else ""}--downscale ${if (cfg.downscale == 1f) "disable" else cfg.downscale} ${if (cfg.fps > 0) "--fps ${cfg.fps} " else ""}${cfg.pkg}" +
+                    if (cfg.mode > 0) "\\ncmd game mode ${if (cfg.mode == 4) "custom" else cfg.mode} ${cfg.pkg}" else ""
+            else "device_config put game_overlay ${cfg.pkg} '${cfg.overlayValue()}'\\ncmd game mode ${cfg.mode} ${cfg.pkg}",
             danger = cfg.downscale < 1f || cfg.angle,
             label = "APPLY CONFIG",
             onConfirm = {
@@ -976,6 +986,55 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         )
+    }
+
+    fun enableGameScaleGuard() {
+        val app = gameSelected ?: return
+        if (shellMode == ShellMode.NONE) {
+            flash("Start Shizuku or grant root first.")
+            return
+        }
+        if (!gameReadback.modes.contains("custom", ignoreCase = true)) {
+            flash("This game does not expose Custom Game Mode 4.")
+            return
+        }
+        if (gameConfig.downscale >= 1f) {
+            flash("Choose a downscale below 1.0 before enabling the scale guard.")
+            return
+        }
+        if (gameCommandMode != CommandMode.DEFAULT) {
+            gameCommandMode = CommandMode.DEFAULT
+            store.commandMode(CommandMode.DEFAULT.name)
+        }
+        val cfg = gameConfig.copy(mode = 4, label = app.label)
+        viewModelScope.launch {
+            gameBusy = true
+            val out = withContext(Dispatchers.IO) { games.apply(cfg, CommandMode.DEFAULT) }
+            val readback = out.readback ?: withContext(Dispatchers.IO) { games.read(cfg.pkg) }
+            gameReadback = readback
+            val storedScale = parseCustomModeScale(readback.configs)
+            if (storedScale == cfg.downscale) {
+                store.saveGameConfig(cfg)
+                val started = GameScaleGuardService.start(getApplication(), cfg.pkg)
+                gameConfig = cfg
+                gameGuardEnabled = started
+                flash(
+                    if (started) "Scale guard active. VANTA will check and restore Custom Mode every 12 seconds."
+                    else "Scale was set, but Android did not allow the guard service to start."
+                )
+            } else {
+                gameGuardEnabled = false
+                flash("Custom Mode 4 did not read back as ${cfg.downscale}; guard was not started.")
+            }
+            gameBusy = false
+            logVersion++
+        }
+    }
+
+    fun disableGameScaleGuard() {
+        GameScaleGuardService.stop(getApplication())
+        gameGuardEnabled = false
+        flash("Scale guard stopped. The last Android setting was left unchanged.")
     }
 
     fun refreshGameReadback() {
