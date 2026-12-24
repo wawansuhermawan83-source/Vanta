@@ -943,8 +943,8 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
             },
             command = if (gameCommandMode == CommandMode.DEFAULT)
                 "cmd game set ${if (cfg.mode == 4) "--mode 4 " else ""}--downscale ${if (cfg.downscale == 1f) "disable" else cfg.downscale} ${if (cfg.fps > 0) "--fps ${cfg.fps} " else ""}${cfg.pkg}" +
-                    if (cfg.mode > 0) "\\ncmd game mode ${if (cfg.mode == 4) "custom" else cfg.mode} ${cfg.pkg}" else ""
-            else "device_config put game_overlay ${cfg.pkg} '${cfg.overlayValue()}'\\ncmd game mode ${cfg.mode} ${cfg.pkg}",
+                    if (cfg.mode > 0) "\ncmd game mode ${if (cfg.mode == 4) "custom" else cfg.mode} ${cfg.pkg}" else ""
+            else "device_config put game_overlay ${cfg.pkg} '${cfg.overlayValue()}'\ncmd game mode ${cfg.mode} ${cfg.pkg}",
             danger = cfg.downscale < 1f || cfg.angle,
             label = "APPLY CONFIG",
             onConfirm = {
