@@ -23,7 +23,6 @@ import android.widget.TextView
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.sqrt
 
 /**
  * Standalone orientation estimator for devices without a physical gyroscope.
@@ -137,7 +136,8 @@ class MainActivity : Activity(), SensorEventListener {
                 val timeConstant = if (i == 0) 0.55f else 0.22f
                 val angleAlpha = (1f - exp(-dt / timeConstant)).coerceIn(0.01f, 1f)
                 val delta = shortestAngleDelta(previous[i], rawAngles[i])
-                filtered[i] = wrapAngle(previous[i] + delta * angleAlpha)
+                val nextAngle = previous[i] + delta * angleAlpha
+                filtered[i] = if (i == 0) normalize360(nextAngle) else wrapAngle(nextAngle)
 
                 var targetRate = shortestAngleDelta(previous[i], filtered[i]) / dt
                 val deadband = if (i == 0) 1.8f else 0.8f
@@ -227,11 +227,11 @@ class MainActivity : Activity(), SensorEventListener {
 
         stillTestResults.text = String.format(
             Locale.US,
-            "SELESAI • %d sampel\\n" +
-                "RATA-RATA |YAW|   %.1f °/s   • PUNCAK %.1f °/s\\n" +
-                "RATA-RATA |PITCH| %.1f °/s   • PUNCAK %.1f °/s\\n" +
-                "RATA-RATA |ROLL|  %.1f °/s   • PUNCAK %.1f °/s\\n" +
-                "PERUBAHAN SUDUT: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\\n\\n" +
+            "SELESAI • %d sampel\n" +
+                "RATA-RATA |YAW|   %.1f °/s   • PUNCAK %.1f °/s\n" +
+                "RATA-RATA |PITCH| %.1f °/s   • PUNCAK %.1f °/s\n" +
+                "RATA-RATA |ROLL|  %.1f °/s   • PUNCAK %.1f °/s\n" +
+                "PERUBAHAN SUDUT: yaw %+.1f°, pitch %+.1f°, roll %+.1f°\n\n" +
                 "Ini statistik estimasi orientasi, bukan pengukuran gyro fisik.",
             stillTestSampleCount,
             avgYaw, stillTestPeakAbs[0],
@@ -272,10 +272,10 @@ class MainActivity : Activity(), SensorEventListener {
         sensorDetails.text = buildString {
             append("Accelerometer: ")
             append(accelerometer?.name ?: "tidak tersedia")
-            append("\\nMagnetometer: ")
+            append("\nMagnetometer: ")
             append(magnetometer?.name ?: "tidak tersedia")
-            append("\\n\\nFilter sudut melingkar + peredam laju estimasi aktif.")
-            append("\\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
+            append("\n\nFilter sudut melingkar + peredam laju estimasi aktif.")
+            append("\nPaket ini tidak mendaftarkan TYPE_GYROSCOPE ke Android.")
         }
     }
 
@@ -392,7 +392,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(space(18))
         root.addView(text(
-            "CATATAN TEKNIS\\n" +
+            "CATATAN TEKNIS\n" +
                 "Orientasi dihitung dari accelerometer dan magnetometer. Filter dapat " +
                 "mengurangi noise tetapi juga menambah keterlambatan. Laju putaran " +
                 "adalah turunan sudut yang sudah difilter, bukan keluaran gyroscope " +
