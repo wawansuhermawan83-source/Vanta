@@ -16,6 +16,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -127,6 +128,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        if (sensorThread != null) return
         val thread = HandlerThread("VirtualGyroSensors").apply { start() }
         sensorThread = thread
         val handler = Handler(thread.looper)
@@ -150,21 +152,33 @@ class MainActivity : Activity(), SensorEventListener {
         refreshSensorStatus()
     }
 
+    // Keep sampling through brief pauses (for example, a system overlay).
+    // Tear down only when the Activity is actually stopped.
     override fun onPause() {
+        super.onPause()
+    }
+
+    override fun onStop() {
+        val testWasRunning = stillTestRunning
         stillTestRunning = false
         sensorHandler?.post {
-            if (diagnosticRecording) finishDiagnosticRecordingInternal()
+            if (diagnosticRecording) finishDiagnosticRecordingInternal(
+                "Rekaman otomatis diselesaikan karena aplikasi masuk latar belakang."
+            )
         }
         sensorManager.unregisterListener(this)
         sensorHandler = null
         sensorThread?.quitSafely()
         sensorThread = null
-        mainHandler.post {
-            stillTestButton.isEnabled = true
-            stillTestButton.text = "UJI DIAM 10 DETIK"
-            stillTestResults.text = "Uji dihentikan karena aplikasi tidak aktif."
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (testWasRunning) {
+            mainHandler.post {
+                stillTestButton.isEnabled = true
+                stillTestButton.text = "UJI DIAM 10 DETIK"
+                stillTestResults.text = "Uji dihentikan karena aplikasi masuk latar belakang."
+            }
         }
-        super.onPause()
+        super.onStop()
     }
 
     @Deprecated("Deprecated in Android API, retained for compatibility with Activity result callbacks.")
@@ -432,6 +446,16 @@ class MainActivity : Activity(), SensorEventListener {
         rateHistoryIndex = 0
     }
 
+    // Prevent Android from dimming the screen during a timed sensor capture.
+    // All calls are made on the main thread.
+    private fun updateKeepScreenOn() {
+        if (stillTestRunning || diagnosticRecording) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     private fun captureStillTestSample(timestampNs: Long, angles: FloatArray) {
         if (!stillTestRunning) return
 
@@ -479,6 +503,7 @@ class MainActivity : Activity(), SensorEventListener {
                 stillTestButton.text = "UJI BERJALAN • 10 DETIK"
                 stillTestResults.text =
                     "Letakkan ponsel di permukaan datar. Jangan disentuh atau digerakkan selama 10 detik."
+                updateKeepScreenOn()
             }
         }
     }
@@ -491,6 +516,7 @@ class MainActivity : Activity(), SensorEventListener {
                 stillTestButton.isEnabled = true
                 stillTestButton.text = "UJI DIAM 10 DETIK"
                 stillTestResults.text = "Data uji tidak cukup. Silakan ulangi."
+                updateKeepScreenOn()
             }
             return
         }
@@ -519,6 +545,7 @@ class MainActivity : Activity(), SensorEventListener {
             stillTestButton.isEnabled = true
             stillTestButton.text = "ULANGI UJI DIAM 10 DETIK"
             stillTestResults.text = result
+            updateKeepScreenOn()
         }
     }
 
@@ -557,6 +584,7 @@ class MainActivity : Activity(), SensorEventListener {
             diagnosticExportButton.isEnabled = false
             diagnosticResults.text = "Merekam. 2,5 detik pertama untuk baseline diam; lalu gerakkan HP dan berhenti selama minimal 1 detik."
             diagnosticStatus.text = "Perekaman diagnostik aktif."
+            updateKeepScreenOn()
         }
     }
 
@@ -669,6 +697,7 @@ class MainActivity : Activity(), SensorEventListener {
             diagnosticExportButton.isEnabled = rows.isNotEmpty()
             diagnosticResults.text = summary
             diagnosticStatus.text = message ?: "Rekaman selesai."
+            updateKeepScreenOn()
         }
     }
 
@@ -977,12 +1006,12 @@ class MainActivity : Activity(), SensorEventListener {
         private const val MAX_SENSOR_PAIR_SKEW_NS = 60_000_000L
         private const val MIN_SAMPLE_DT_SECONDS = 0.001f
         private const val MAX_SAMPLE_DT_SECONDS = 0.25f
-        private const val RATE_MEDIAN_WINDOW = 3
-        private const val MOVING_SMOOTHING_SECONDS = 0.035f
-        private const val REST_SMOOTHING_SECONDS = 0.085f
-        private const val MOTION_THRESHOLD_DEG_PER_SEC = 4.0f
-        private const val RATE_ZERO_THRESHOLD = 0.45f
-        private const val RATE_DISPLAY_ZERO_THRESHOLD = 0.25f
+        private const val RATE_MEDIAN_WINDOW = 7
+        private const val MOVING_SMOOTHING_SECONDS = 0.055f
+        private const val REST_SMOOTHING_SECONDS = 0.28f
+        private const val MOTION_THRESHOLD_DEG_PER_SEC = 12.0f
+        private const val RATE_ZERO_THRESHOLD = 3.5f
+        private const val RATE_DISPLAY_ZERO_THRESHOLD = 0.8f
         private const val MAX_RATE_DEG_PER_SEC = 720f
         private const val SAMPLE_RATE_EMA_ALPHA = 0.15f
         private const val QUATERNION_EPSILON = 1e-6f
