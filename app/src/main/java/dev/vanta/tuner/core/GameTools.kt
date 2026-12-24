@@ -51,9 +51,9 @@ data class GameOutcome(val ok: Boolean, val message: String, val readback: GameR
 
 /** Reads the downscale value stored specifically in Android's Custom Game Mode (mode 4). */
 fun parseCustomModeScale(configs: String): Float? {
-    val modeBlock = Regex("""(?<!\\d)4\\s*=\\s*\\[([^\\]]*)\\]""")
+    val modeBlock = Regex("""(?<!\d)4\s*=\s*\[([^\]]*)\]""")
         .find(configs)?.groupValues?.getOrNull(1) ?: return null
-    return Regex("""Scaling:\\s*([0-9]+(?:\\.[0-9]+)?)""")
+    return Regex("""Scaling:\s*([0-9]+(?:\.[0-9]+)?)""")
         .find(modeBlock)?.groupValues?.getOrNull(1)?.toFloatOrNull()
 }
 
