@@ -1,0 +1,49 @@
+name: Build Virtual Gyroscope Prototype
+
+on:
+  push:
+    branches:
+      - virtual-gyro-prototype
+    paths:
+      - "settings.gradle.kts"
+      - "virtualgyro/**"
+      - ".github/workflows/build-virtual-gyro.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build standalone APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :virtualgyro:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Virtual-Gyroscope-A16-debug
+          path: virtualgyro/build/outputs/apk/debug/virtualgyro-debug.apk
+          if-no-files-found: error
+          retention-days: 14
