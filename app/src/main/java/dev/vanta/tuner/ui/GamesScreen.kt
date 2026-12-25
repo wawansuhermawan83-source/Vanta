@@ -87,6 +87,10 @@ fun GamesScreen(vm: VantaViewModel) {
         item {
             Column(Modifier.padding(horizontal = 16.dp)) {
                 val app = vm.gameSelected
+                if (app != null && vm.isPubgSelected) {
+                    PubgControlCenter(vm)
+                    Spacer(Modifier.height(12.dp))
+                }
                 SectionHeader("1", "PER-APP CONFIG", app?.label?.uppercase() ?: "NO APP")
                 if (app == null) {
                     EmptyState("PICK AN APP", "Select an app above to edit its real game configuration.")
@@ -348,3 +352,158 @@ private fun ReadbackPanel(vm: VantaViewModel) {
         )
     }
 }
+
+@Composable
+private fun PubgControlCenter(vm: VantaViewModel) {
+    val c = LocalV.current
+    val cfg = vm.gameConfig
+    val performanceAvailable = vm.gameReadback.modes.contains("performance", ignoreCase = true)
+
+    Column {
+        SectionHeader("0", "PUBG FLASH CONTROL CENTER", "DEVICE PROFILE · SAMSUNG A16")
+        Panel {
+            Mono("QUICK PERFORMANCE PROFILES", color = c.fg, size = 8.sp, weight = FontWeight.Medium)
+            Spacer(Modifier.height(5.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                VantaChip("STABLE 60", cfg.fps == 60 && cfg.downscale == 1f && cfg.backend == "native", {
+                    vm.stagePubgProfile("STABLE")
+                })
+                VantaChip("GPU LIGHT", cfg.fps == 60 && cfg.downscale == 0.75f, {
+                    vm.stagePubgProfile("GPU LIGHT")
+                })
+                VantaChip("VISUAL DEFAULT", cfg.fps == 0 && cfg.downscale == 1f, {
+                    vm.stagePubgProfile("VISUAL")
+                })
+                VantaChip("RESET", false, { vm.stagePubgProfile("DEFAULT") })
+            }
+            Spacer(Modifier.height(4.dp))
+            Mono(
+                "Profiles only prepare values. Press APPLY in the section below to write them and check Android read-back.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Mono("FPS CAP · DOES NOT UNLOCK UNSUPPORTED FPS", color = c.fg, size = 8.sp)
+            Spacer(Modifier.height(5.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                listOf(0, 30, 60, 90, 120).forEach { value ->
+                    VantaChip(if (value == 0) "GAME DEFAULT" else "$value FPS", cfg.fps == value, {
+                        vm.changeGameConfig { it.copy(fps = value) }
+                    })
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Mono(
+                "This is an Android game-service cap request, not an FPS unlock. PUBG and the device may ignore values above the game's supported limit.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Mono("RENDER SCALE", color = c.fg, size = 8.sp)
+            Spacer(Modifier.height(5.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                listOf(1f, 0.9f, 0.85f, 0.75f, 0.5f).forEach { scale ->
+                    VantaChip("${scale}x", cfg.downscale == scale, {
+                        vm.changeGameConfig { it.copy(downscale = scale) }
+                    })
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Mono(
+                "1.0x keeps native render size. Lower values reduce render resolution and can make edges/text softer; use only when GPU load is the priority.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Mono("GRAPHICS BACKEND", color = c.fg, size = 8.sp)
+            Spacer(Modifier.height(5.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                listOf("native", "angle", "vulkan", "opengles").forEach { backend ->
+                    VantaChip(backend.uppercase(), cfg.backend == backend, {
+                        vm.changeGameConfig { it.copy(backend = backend) }
+                    })
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Mono(
+                "The ROM/game may ignore a backend request. A renderer override can stop PUBG from launching; NATIVE is the safe default and RESET restores it.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Hairline()
+            Spacer(Modifier.height(10.dp))
+            Mono("POWER & BATTERY", color = c.fg, size = 8.sp, weight = FontWeight.Medium)
+            Spacer(Modifier.height(5.dp))
+            VantaButton(
+                "TURN OFF SYSTEM BATTERY SAVER",
+                { vm.requestDisableBatterySaver() },
+                Modifier.fillMaxWidth(), compact = true, filled = false
+            )
+            Spacer(Modifier.height(6.dp))
+            VantaButton(
+                "PUBG BATTERY USAGE · SET UNRESTRICTED",
+                { vm.openSelectedGameBatterySettings() },
+                Modifier.fillMaxWidth(), compact = true
+            )
+            Spacer(Modifier.height(3.dp))
+            Mono(
+                "Opens PUBG App info. Choose Battery → Unrestricted manually; Android does not let an ordinary app force this choice on every One UI version.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Hairline()
+            Spacer(Modifier.height(10.dp))
+            Mono("CPU & RAM", color = c.fg, size = 8.sp, weight = FontWeight.Medium)
+            Spacer(Modifier.height(5.dp))
+            VantaButton(
+                if (performanceAvailable) "REQUEST ANDROID PERFORMANCE MODE" else "CHECK PERFORMANCE MODE SUPPORT",
+                { vm.requestPubgPerformanceMode() },
+                Modifier.fillMaxWidth(), compact = true, filled = false
+            )
+            Spacer(Modifier.height(3.dp))
+            Mono(
+                if (performanceAvailable)
+                    "Performance mode is listed by Android for this game. VANTA will request it and verify the read-back; it is not a manual CPU clock lock."
+                else
+                    "Current read-back does not list Performance mode. VANTA will not pretend to boost CPU frequency when Samsung's game service does not expose that mode.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+            Spacer(Modifier.height(7.dp))
+            VantaButton(
+                "CLEAN CACHED BACKGROUND PROCESSES",
+                { vm.requestCleanupBackgroundApps() },
+                Modifier.fillMaxWidth(), compact = true, filled = false
+            )
+            Spacer(Modifier.height(3.dp))
+            Mono(
+                "Uses Android am kill-all. This can release cached process memory, but it does not create RAM and apps may reload.",
+                color = c.faint, size = 7.sp, maxLines = 3
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Hairline()
+            Spacer(Modifier.height(10.dp))
+            Mono("IN-GAME VISUAL SETTINGS", color = c.fg, size = 8.sp, weight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Mono(
+                "For a cleaner, flatter image: set Graphics to Smooth inside PUBG; turn Shadows off; test Anti-aliasing only if frame pacing stays stable. VANTA cannot remove texture patterns or rewrite PUBG's building textures from Android settings.",
+                color = c.faint, size = 7.sp, maxLines = 5
+            )
+        }
+    }
+}
+
