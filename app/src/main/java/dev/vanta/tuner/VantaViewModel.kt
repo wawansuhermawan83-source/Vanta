@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -914,6 +916,125 @@ class VantaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun changeGameConfig(block: (AppGameConfig) -> AppGameConfig) {
         gameConfig = block(gameConfig)
+    }
+
+    /** True only for a selected PUBG package/name; other apps keep the generic editor. */
+    val isPubgSelected: Boolean
+        get() = gameSelected?.let { app ->
+            app.pkg.startsWith("com.tencent.ig", ignoreCase = true) ||
+                app.pkg == "com.pubg.imobile" ||
+                app.label.contains("PUBG", ignoreCase = true)
+        } == true
+
+    fun stagePubgProfile(profile: String) {
+        val app = gameSelected ?: return
+        gameConfig = when (profile) {
+            "STABLE" -> gameConfig.copy(
+                pkg = app.pkg, label = app.label, downscale = 1f, fps = 60,
+                mode = 1, backend = "native", angle = false
+            )
+            "GPU LIGHT" -> gameConfig.copy(
+                pkg = app.pkg, label = app.label, downscale = 0.75f, fps = 60,
+                mode = 1, backend = "native", angle = false
+            )
+            "VISUAL" -> gameConfig.copy(
+                pkg = app.pkg, label = app.label, downscale = 1f, fps = 0,
+                mode = 1, backend = "native", angle = false
+            )
+            else -> AppGameConfig(app.pkg, app.label)
+        }
+        flash("PUBG profile staged: $profile. Press APPLY to write and verify it.")
+    }
+
+    fun openSelectedGameBatterySettings() {
+        val app = gameSelected ?: return
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.pkg}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
+            .onFailure { flash("Could not open PUBG app settings: ${it.message}") }
+    }
+
+    fun requestDisableBatterySaver() {
+        if (shellMode == ShellMode.NONE) {
+            flash("Connect Shizuku first to request this system change.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Disable Battery Saver",
+            body = "VANTA will ask Android's PowerManager to turn Battery Saver off, then read back the low_power setting. This does not change PUBG's per-app battery restriction.",
+            command = "cmd power set-mode 0\nsettings get global low_power",
+            danger = false,
+            label = "TURN OFF",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Disabling Battery Saver"
+                    val write = withContext(Dispatchers.IO) { Shell.exec("cmd power set-mode 0", 15_000) }
+                    val read = withContext(Dispatchers.IO) { Shell.exec("settings get global low_power", 10_000) }
+                    busy = null
+                    val state = read.text.trim()
+                    flash(
+                        if (write.ok && state == "0") "Battery Saver is OFF (read-back verified)."
+                        else "Could not verify Battery Saver OFF. Command: ${write.text.ifBlank { "exit ${write.code}" }} · low_power=${state.ifBlank { "unknown" }}"
+                    )
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestCleanupBackgroundApps() {
+        if (shellMode == ShellMode.NONE) {
+            flash("Connect Shizuku first to clean cached background processes.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Clean background processes?",
+            body = "Runs Android's am kill-all for cached background processes. This does not add physical RAM; apps may reload when opened. Unsaved background work may be lost.",
+            command = "am kill-all",
+            danger = false,
+            label = "CLEAN",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Cleaning cached processes"
+                    val result = withContext(Dispatchers.IO) { Shell.exec("am kill-all", 20_000) }
+                    busy = null
+                    flash(if (result.ok) "Android accepted the cached-process cleanup command." else "Cleanup was not confirmed: ${result.text.ifBlank { "exit ${result.code}" }}")
+                    logVersion++
+                }
+            }
+        )
+    }
+
+    fun requestPubgPerformanceMode() {
+        val app = gameSelected ?: return
+        if (shellMode == ShellMode.NONE) {
+            flash("Connect Shizuku first.")
+            return
+        }
+        if (!gameReadback.modes.contains("performance", ignoreCase = true)) {
+            flash("This ROM does not expose a Performance game mode for PUBG. VANTA will not fake a CPU boost.")
+            return
+        }
+        confirm = ConfirmRequest(
+            title = "Enable PUBG Performance mode?",
+            body = "Android reports that this game exposes Performance mode. VANTA will request it and then read the mode list again. This is a GameManager mode, not a manual CPU-frequency lock.",
+            command = "cmd game mode performance ${app.pkg}",
+            danger = false,
+            label = "ENABLE",
+            onConfirm = {
+                confirm = null
+                viewModelScope.launch {
+                    busy = "Setting PUBG Performance mode"
+                    val result = withContext(Dispatchers.IO) { Shell.exec("cmd game mode performance ${app.pkg}", 20_000) }
+                    gameReadback = withContext(Dispatchers.IO) { games.read(app.pkg) }
+                    busy = null
+                    flash(if (result.ok) "Performance mode request sent. Check the live read-back below." else "Performance mode rejected: ${result.text}")
+                    logVersion++
+                }
+            }
+        )
     }
 
     fun setCommandMode(mode: CommandMode) {
