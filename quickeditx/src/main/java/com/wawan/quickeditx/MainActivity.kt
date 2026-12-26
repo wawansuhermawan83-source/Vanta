@@ -311,9 +311,9 @@ class MainActivity : ComponentActivity() {
                     path = filePath
                     // Give Shizuku time to attach after an Open with cold start.
                     var service: IRemoteFileService? = null
-                    repeat(30) {
+                    for (attempt in 0 until 30) {
                         service = remoteFileService
-                        if (service != null) return@repeat
+                        if (service != null) break
                         kotlinx.coroutines.delay(200)
                     }
                     val fileService = service ?: throw IllegalStateException(
