@@ -295,7 +295,8 @@ class MainActivity : ComponentActivity() {
         val incoming = pendingLaunchIntent
         val incomingUri = extractIncomingUri(incoming)
 
-        // Accept Open with and Share intents from file managers when they grant a content URI.
+        // Handle both SAF content:// grants and legacy file:// intents from file managers.
+        // file:// cannot be opened by ContentResolver; route it through the Shizuku UserService.
         LaunchedEffect(incoming) {
             val uri = extractIncomingUri(incoming) ?: return@LaunchedEffect
             val incomingAction = incoming?.action
@@ -304,28 +305,58 @@ class MainActivity : ComponentActivity() {
             }
             busy = true
             try {
-                val loaded = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                        ?: throw IllegalStateException("Android did not grant read access to this document URI.")
-                }
-                activeDocumentUri = uri
-                currentSource = OpenSource.SAF
-                path = uri.toString()
-                content = loaded
-                dirty = false
-                undoStack.clear()
-                redoStack.clear()
-                status = "Opened from file manager ($incomingAction). Save will use the URI permission granted by the sender."
                 val grantedFlags = incoming?.flags ?: 0
-                if (grantedFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
-                    val readFlag = grantedFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    val writeFlag = grantedFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    if (readFlag != 0) runCatching { contentResolver.takePersistableUriPermission(uri, readFlag) }
-                    if (writeFlag != 0) runCatching { contentResolver.takePersistableUriPermission(uri, writeFlag) }
+                if (uri.scheme == "file") {
+                    val filePath = uri.path ?: throw IllegalArgumentException("File URI has no filesystem path.")
+                    path = filePath
+                    // Give Shizuku time to attach after an Open with cold start.
+                    var service: IRemoteFileService? = null
+                    repeat(30) {
+                        service = remoteFileService
+                        if (service != null) return@repeat
+                        kotlinx.coroutines.delay(200)
+                    }
+                    val fileService = service ?: throw IllegalStateException(
+                        "Shizuku UserService is not ready. Keep Shizuku running, then tap Read via Shizuku."
+                    )
+                    val loaded = withContext(Dispatchers.IO) { fileService.readText(filePath) }
+                    activeDocumentUri = null
+                    currentSource = OpenSource.SHIZUKU
+                    content = loaded
+                    dirty = false
+                    undoStack.clear()
+                    redoStack.clear()
+                    status = "Opened file:// through Shizuku UserService. Save will write through the same service."
+                } else {
+                    if (grantedFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
+                        val persistFlags = grantedFlags and (
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                        if (persistFlags != 0) {
+                            runCatching { contentResolver.takePersistableUriPermission(uri, persistFlags) }
+                        }
+                    }
+                    val loaded = withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: throw IllegalStateException("Android did not grant read access to this document URI.")
+                    }
+                    activeDocumentUri = uri
+                    currentSource = OpenSource.SAF
+                    path = uri.toString()
+                    content = loaded
+                    dirty = false
+                    undoStack.clear()
+                    redoStack.clear()
+                    val canWrite = grantedFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
+                    status = if (canWrite) {
+                        "Opened from file manager ($incomingAction). Read/write URI grant received."
+                    } else {
+                        "Opened read-only from file manager. Use Save copy / Export to create an editable copy."
+                    }
                 }
             } catch (error: Throwable) {
                 status = "Open with failed: " + (error.message ?: error.javaClass.simpleName) +
-                    ". Try Open file and select the document through Android's file picker."
+                    ". For Android/data files, use Read via Shizuku if the shell UID can access the file; otherwise Android must provide a writable document URI."
             } finally {
                 busy = false
                 pendingLaunchIntent = null
