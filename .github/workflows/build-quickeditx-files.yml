@@ -58,7 +58,7 @@ jobs:
           APK="material-files/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           mkdir -p dist
-          cp "$APK" dist/QuickEditX-Files-1.0.0.apk
+          cp "$APK" dist/QuickEditX-Files-1.0.1.apk
           cp material-files/LICENSE dist/LICENSE-GPL-3.0.txt
           cat > dist/UPSTREAM-SOURCE.txt <<'EOF'
           Product: QuickEditX Files
@@ -70,14 +70,14 @@ jobs:
           and reproducible build workflow. Original copyright notices are preserved.
           This is an unofficial fork and is not endorsed by the upstream author.
           EOF
-          unzip -t dist/QuickEditX-Files-1.0.0.apk >/dev/null
-          sha256sum dist/QuickEditX-Files-1.0.0.apk | tee dist/SHA256SUMS.txt
+          unzip -t dist/QuickEditX-Files-1.0.1.apk >/dev/null
+          sha256sum dist/QuickEditX-Files-1.0.1.apk | tee dist/SHA256SUMS.txt
           ls -lh dist/
 
       - name: Upload QuickEditX Files APK
         uses: actions/upload-artifact@v4
         with:
-          name: QuickEditX-Files-1.0.0
+          name: QuickEditX-Files-1.0.1
           path: dist/*
           if-no-files-found: error
           retention-days: 30
