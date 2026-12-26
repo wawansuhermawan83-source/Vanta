@@ -92,7 +92,7 @@ if upgrader_text.count(import_anchor) != 1:
     raise SystemExit("AppUpgrader BuildConfig import marker not found exactly once.")
 upgrader_text = upgrader_text.replace(
     import_anchor,
-    import_anchor + "\\nimport me.zhanghai.android.files.R",
+    import_anchor + "\nimport me.zhanghai.android.files.R",
     1
 )
 upgrader_anchor = "private const val VERSION_CODE_LATEST = BuildConfig.VERSION_CODE"
