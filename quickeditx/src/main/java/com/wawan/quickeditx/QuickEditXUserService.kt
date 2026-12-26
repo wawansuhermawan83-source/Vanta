@@ -89,12 +89,26 @@ class QuickEditXUserService : IRemoteFileService.Stub() {
                 output.write(PROBE_CONTENT)
                 output.fd.sync()
             }
+            val probeStat = Os.stat(probe.absolutePath)
+            val probeMode = String.format("%04o", probeStat.st_mode and 0x1FF)
+            if (probeStat.st_uid != dirStat.st_uid) {
+                throw IOException(
+                    "A new file is owned by uid ${probeStat.st_uid}, not PUBG directory uid ${dirStat.st_uid}; replacement is not safe."
+                )
+            }
+            if (probeStat.st_gid != dirStat.st_gid) {
+                throw IOException(
+                    "A new file uses gid ${probeStat.st_gid}, not PUBG directory gid ${dirStat.st_gid}; replacement is not safe."
+                )
+            }
             Os.rename(probe.absolutePath, renamed.absolutePath)
             Os.rename(renamed.absolutePath, probe.absolutePath)
             val verified = probe.readBytes().contentEquals(PROBE_CONTENT)
             if (!verified) throw IOException("Temporary probe read-back verification failed.")
             if (!probe.delete()) throw IOException("Probe succeeded but the temporary file could not be deleted.")
-            return prefix + "PASS: directory create/write/rename/delete is allowed. Locked-file replacement can be attempted."
+            return prefix +
+                "Probe file uid=${probeStat.st_uid}, gid=${probeStat.st_gid}, mode=$probeMode. " +
+                "PASS: directory create/write/rename/delete and PUBG owner/group inheritance are allowed."
         } catch (error: Throwable) {
             runCatching { probe.delete() }
             runCatching { renamed.delete() }
@@ -134,13 +148,18 @@ class QuickEditXUserService : IRemoteFileService.Stub() {
             // The setgid directory should assign the directory's group to the new file.
             val parentStat = Os.stat(parent.absolutePath)
             val tempStatBeforeMode = Os.stat(temp.absolutePath)
+            if (tempStatBeforeMode.st_uid != parentStat.st_uid) {
+                throw IOException(
+                    "New file uid ${tempStatBeforeMode.st_uid} does not match PUBG directory uid ${parentStat.st_uid}; refusing replacement."
+                )
+            }
             if (tempStatBeforeMode.st_gid != parentStat.st_gid) {
                 throw IOException(
-                    "New file group ${tempStatBeforeMode.st_gid} does not match PUBG directory group ${parentStat.st_gid}; refusing replacement."
+                    "New file gid ${tempStatBeforeMode.st_gid} does not match PUBG directory gid ${parentStat.st_gid}; refusing replacement."
                 )
             }
 
-            // 0660: shell owner and the directory's shared ext_data_rw group can read/write.
+            // 0660: the package-specific directory owner and ext_data_rw group can read/write.
             // The file remains limited by Android's per-app storage and SELinux checks.
             Os.chmod(temp.absolutePath, 0x1B0)
             val tempStat = Os.stat(temp.absolutePath)
@@ -168,6 +187,12 @@ class QuickEditXUserService : IRemoteFileService.Stub() {
             }
 
             val finalStat = Os.stat(target.absolutePath)
+            if (finalStat.st_uid != parentStat.st_uid || finalStat.st_gid != parentStat.st_gid) {
+                target.delete()
+                Os.rename(backup.absolutePath, target.absolutePath)
+                originalMoved = false
+                throw IOException("Installed file owner/group does not match the PUBG folder. Original file was restored.")
+            }
             return "SUCCESS: new UserCustom.ini installed and verified. " +
                 "Original preserved by rename at: ${backup.absolutePath}. " +
                 "New file uid=${finalStat.st_uid}, gid=${finalStat.st_gid}, mode=" +
