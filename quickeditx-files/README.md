@@ -15,7 +15,7 @@ Material Files is a full open-source file manager. Version 1.7.5 added Shizuku s
 - Pinned upstream commit: `7254ab32c3a84f53f3569f9845bbb8e4b0b16f56`
 - Upstream license: GNU GPL version 3 or later (`LICENSE` in the upstream source)
 - Original copyright and attribution notices are preserved.
-- This fork changes the displayed application name, application ID, version code, and version name only.
+- This fork changes the displayed application name, application ID, version code and version name, and preconfigures the upstream Root access mode to ALWAYS so filesystem operations use the Shizuku backend when available. Existing 1.0.0 installs are migrated to this mode on upgrade.
 - QuickEditX Files is an unofficial fork and is not endorsed by the upstream author.
 
 Because this is a GPL-3.0-or-later derivative build, the corresponding upstream source, this branding patch, and the GPL license are made available here.
@@ -32,7 +32,7 @@ Application ID: `com.wawan.quickeditx.files`
 
 1. Start Work Bridge 17 using Wireless Debugging.
 2. Install QuickEditX Files and open it.
-3. Open Settings and set **Root access mode** to **Automatic**.
+3. Open Settings and Root access mode is preconfigured to **Root access only**. The app automatically chooses Shizuku when Work Bridge 17 is running and authorized; it falls back to the root backend only if root is actually available.
 4. Browse to Internal storage → Android → data → `com.tencent.igfit`.
 5. When Shizuku asks for access, authorize QuickEditX Files.
 6. Test file listing, opening, copy, move, rename, and text editing using a harmless test file first.
