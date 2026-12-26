@@ -72,7 +72,12 @@ class QuickEditXUserService : IRemoteFileService.Stub() {
         val target = checkedPubgTarget(path)
         val parent = target.parentFile ?: throw IOException("Target parent directory is missing.")
         val dirStat = Os.stat(parent.absolutePath)
-        val processGroups = runCatching { Os.getgroups().joinToString(",") }.getOrDefault("unavailable")
+        val processGroups = runCatching {
+            File("/proc/self/status").useLines { lines ->
+                lines.firstOrNull { it.startsWith("Groups:") }?.substringAfter("Groups:")?.trim()
+                    ?: "unavailable"
+            }
+        }.getOrDefault("unavailable")
         val mode = String.format("%04o", dirStat.st_mode and 0x1FF)
         val prefix = "Shell uid=${Os.getuid()}, gid=${Os.getgid()}, groups=[${processGroups}]; " +
             "directory uid=${dirStat.st_uid}, gid=${dirStat.st_gid}, mode=$mode. "
