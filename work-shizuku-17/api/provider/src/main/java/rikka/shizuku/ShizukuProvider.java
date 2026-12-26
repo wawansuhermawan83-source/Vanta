@@ -72,11 +72,11 @@ public class ShizukuProvider extends ContentProvider {
 
     public static final String ACTION_BINDER_RECEIVED = "moe.shizuku.api.action.BINDER_RECEIVED";
 
-    private static final String EXTRA_BINDER = "com.wawan.workshizuku17.intent.extra.BINDER";
+    private static final String EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER";
 
-    public static final String PERMISSION = "com.wawan.workshizuku17.permission.API_V23";
+    public static final String PERMISSION = "moe.shizuku.manager.permission.API_V23";
 
-    public static final String MANAGER_APPLICATION_ID = "com.wawan.workshizuku17";
+    public static final String MANAGER_APPLICATION_ID = "moe.shizuku.privileged.api";
 
     private static boolean enableMultiProcess = false;
 

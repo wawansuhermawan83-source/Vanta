@@ -21,7 +21,7 @@ public class ServiceStarter {
 
     private static final String TAG = "ShizukuServiceStarter";
 
-    private static final String EXTRA_BINDER = "com.wawan.workshizuku17.intent.extra.BINDER";
+    private static final String EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER";
 
     public static final String DEBUG_ARGS;
 
@@ -92,7 +92,7 @@ public class ServiceStarter {
     }
 
     private static boolean sendBinder(IBinder binder, String token, boolean retry) {
-        String packageName = "com.wawan.workshizuku17";
+        String packageName = "moe.shizuku.privileged.api";
         String name = packageName + ".shizuku";
         int userId = 0;
         IContentProvider provider = null;
