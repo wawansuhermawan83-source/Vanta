@@ -1,4 +1,4 @@
-name: Build QuickEditX 1.0.3 SAF APK
+name: Build QuickEditX 1.0.4 SAF APK
 
 on:
   workflow_dispatch:
@@ -49,7 +49,7 @@ jobs:
       - name: Upload QuickEditX APK
         uses: actions/upload-artifact@v4
         with:
-          name: QuickEditX-1.0.3-SAF-APK
+          name: QuickEditX-1.0.4-Persistent-Shizuku
           path: quickeditx/build/outputs/apk/debug/quickeditx-debug.apk
           if-no-files-found: error
           retention-days: 14
