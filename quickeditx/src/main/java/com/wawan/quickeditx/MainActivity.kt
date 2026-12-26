@@ -161,6 +161,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshShizuku()
+        // Reattach to the persistent UserService whenever QuickEditX is reopened,
+        // including launches from a file manager's Open with / Share action.
+        if (shizukuConnected && shizukuGranted) {
+            bindFileService()
+        }
     }
 
     override fun onDestroy() {
