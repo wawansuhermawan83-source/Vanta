@@ -289,7 +289,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(incoming) {
             val uri = extractIncomingUri(incoming) ?: return@LaunchedEffect
             val incomingAction = incoming?.action
-            if (incomingAction !in setOf(Intent.ACTION_VIEW, Intent.ACTION_EDIT, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+            if (incomingAction == null || incomingAction !in setOf(Intent.ACTION_VIEW, Intent.ACTION_EDIT, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
                 return@LaunchedEffect
             }
             busy = true
@@ -372,6 +372,9 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.IO) {
                             contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
                                 ?: throw IllegalStateException("Cannot open output stream.")
+                            val verified = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                                ?: throw IllegalStateException("Cannot verify the exported copy.")
+                            if (verified != content) throw IllegalStateException("Exported copy failed read-back verification.")
                         }
                         activeDocumentUri = uri
                         currentSource = OpenSource.SAF
