@@ -1,0 +1,252 @@
+name: Mirror and build Work Shizuku 17
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - ".github/workflows/mirror-work-shizuku-17.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: work-shizuku-17-mirror-build
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Copy and rebrand upstream source
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination branch
+        uses: actions/checkout@v5
+        with:
+          ref: work-shizuku-17
+          path: target
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Checkout pinned Android 17 compatibility source
+        uses: actions/checkout@v5
+        with:
+          repository: BlueDragon4251/Shizuku
+          ref: 13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198
+          path: upstream
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Mirror full source and vendored API snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$GITHUB_WORKSPACE/target/work-shizuku-17"
+          mkdir -p "$project"
+          find "$project" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='.gitmodules' \
+            --exclude='manager/src/main/res/mipmap*/ic_launcher*.png' \
+            --exclude='manager/src/main/res/mipmap-xhdpi/banner.png' \
+            --exclude='manager/src/main/res/drawable*/ic_launcher.xml' \
+            "$GITHUB_WORKSPACE/upstream/" "$project/"
+
+          # The upstream API is checked out as a real submodule by checkout@v5.
+          # Its files are vendored into this mirror so the copied project builds
+          # from a normal GitHub branch without nested submodule initialization.
+          rm -f "$project/.gitmodules"
+          rm -f "$project/manager/src/main/res/drawable-v26/ic_launcher.xml"
+          rm -f "$project/manager/src/main/res/drawable/ic_launcher.xml"
+          rm -f "$project/manager/src/main/res/mipmap-xhdpi/banner.png"
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("target/work-shizuku-17")
+          old_app_id = "moe.shizuku.privileged.api"
+          new_app_id = "com.wawan.workshizuku17"
+          old_perm = "moe.shizuku.manager.permission"
+          new_perm = new_app_id + ".permission"
+
+          text_suffixes = {
+              ".java", ".kt", ".kts", ".gradle", ".xml", ".properties",
+              ".txt", ".md", ".yml", ".yaml", ".json", ".pro", ".sh",
+              ".py", ".c", ".h", ".cpp", ".mk", ".cmake", ".aidl",
+              ".toml", ".cfg", ".ini"
+          }
+
+          for path in root.rglob("*"):
+              if not path.is_file() or path.suffix.lower() not in text_suffixes:
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+
+              text = text.replace(old_app_id, new_app_id)
+              text = text.replace("moe.shizuku.manager.permission-group", new_app_id + ".permission-group")
+              text = text.replace(old_perm, new_perm)
+              text = text.replace('@drawable/ic_launcher', '@drawable/ic_workbridge')
+              text = text.replace('outputFileName = "shizuku-v', 'outputFileName = "work-bridge-v')
+
+              if path.name == "build.gradle" and path.parent.name == "manager":
+                  text = text.replace(
+                      'applicationId "moe.shizuku.privileged.api"',
+                      'applicationId "com.wawan.workshizuku17"'
+                  )
+
+              if path.name == "AndroidManifest.xml" and path.parent.name == "main" and path.parent.parent.name == "manager":
+                  text = re.sub(r'^\s*android:banner="@mipmap/banner"\s*\n', '', text, flags=re.MULTILINE)
+
+              if path.name == "strings.xml" and path.parent.name == "values":
+                  text = re.sub(
+                      r'(<string\s+name="app_name"[^>]*>).*?(</string>)',
+                      r'\1Work Bridge 17\2',
+                      text,
+                      count=1,
+                      flags=re.DOTALL
+                  )
+
+              path.write_text(text, encoding="utf-8")
+
+          # Use an original icon; do not redistribute the upstream launcher artwork.
+          icon = root / "manager/src/main/res/drawable/ic_workbridge.xml"
+          icon.parent.mkdir(parents=True, exist_ok=True)
+          icon.write_text("""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="48"
+              android:viewportHeight="48">
+              <path android:fillColor="#09111D" android:pathData="M0,0h48v48h-48z"/>
+              <path android:fillColor="#72D7F2"
+                  android:pathData="M5,10h6l5,19 7,-15 7,15 7,-19h6l-9,29h-6l-5,-13 -5,13h-6z"/>
+          </vector>
+          """, encoding="utf-8")
+
+          readme = """# Work Shizuku 17
+
+          A rebranded, personal compatibility fork based on the upstream Shizuku source and the Android 17 compatibility work in PR #2721.
+
+          ## Provenance and licenses
+
+          - Upstream source: https://github.com/RikkaApps/Shizuku
+          - Android 17 compatibility source snapshot: https://github.com/BlueDragon4251/Shizuku/commit/13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198
+          - Android 17 compatibility PR: https://github.com/RikkaApps/Shizuku/pull/2721
+          - The upstream Apache-2.0 LICENSE and source copyright headers are retained.
+          - The vendored `api/` directory is from RikkaApps/Shizuku-API commit `a27f6e4151ba7b39965ca47edb2bf0aeed7102e5`; its MIT LICENSE is retained at `api/LICENSE`.
+          - Upstream launcher icon artwork is excluded and replaced with an original Work Bridge icon.
+          - The app display name and application ID are changed in this fork. This is not an official RikkaApps release.
+
+          ## Build
+
+          From this directory:
+
+          ```bash
+          ./gradlew :manager:assembleDebug :manager:assembleRelease
+          ```
+
+          GitHub Actions in the parent VANTA repository builds the APKs from this branch.
+
+          ## Android UID and file-access limits
+
+          Wireless-debugging Shizuku runs its service as Android shell (UID 2000), not root. UID 600 is not a standard privileged Android identity and changing a numeric UID in source does not grant the kernel credentials or capabilities to assume it. Android's process UID is assigned by the system; switching identities requires privilege such as root/CAP_SETUID.
+
+          A file owned by PUBG's app UID and mode 0600 remains inaccessible to shell. This fork focuses on Android 17 API compatibility and service reliability; it does not and cannot turn a non-root ADB process into the owner of another app's private files. The new app ID and permission namespace also mean this is not a drop-in replacement for apps compiled against the official Shizuku package constants; compatible clients must use the matching API constants from this vendored source.
+
+          ## Device target
+
+          Initial validation target: Samsung Galaxy A16 4G (SM-A165F), Android 17 / One UI 9. A successful CI build is not a substitute for an on-device test.
+          """
+          (root / "README.md").write_text(readme, encoding="utf-8")
+
+          (root / "UPSTREAM_API_COMMIT.txt").write_text(
+              "RikkaApps/Shizuku-API\na27f6e4151ba7b39965ca47edb2bf0aeed7102e5\n",
+              encoding="utf-8"
+          )
+          PY
+
+          cd target
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add work-shizuku-17
+          git commit -m "Mirror and rebrand Work Shizuku 17 Android 17 source"
+          git push origin HEAD:work-shizuku-17
+
+  build:
+    name: Regression test and build Work Bridge APKs
+    needs: mirror
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout mirrored source branch
+        uses: actions/checkout@v5
+        with:
+          ref: work-shizuku-17
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK, NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.13113456" \
+            "cmake;3.31.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android 17 API signature regression tests
+        working-directory: work-shizuku-17
+        run: |
+          test_classes="$(mktemp -d)"
+          trap 'rm -rf "$test_classes"' EXIT
+          javac -d "$test_classes" \
+            common/src/main/java/moe/shizuku/common/util/PlatformApiReflection.java \
+            common/src/test/java/moe/shizuku/common/util/PlatformApiReflectionTest.java
+          java -cp "$test_classes" moe.shizuku.common.util.PlatformApiReflectionTest
+
+      - name: Build debug and release APKs
+        working-directory: work-shizuku-17
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :manager:assembleDebug :manager:assembleRelease
+
+      - name: Verify APKs and calculate SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work-shizuku-17-apk
+          find work-shizuku-17/manager/build/outputs/apk -type f -name '*.apk' -print
+          debug_apk="$(find work-shizuku-17/manager/build/outputs/apk/debug -type f -name '*.apk' | head -n 1)"
+          release_apk="$(find work-shizuku-17/manager/build/outputs/apk/release -type f -name '*.apk' | head -n 1)"
+          test -s "$debug_apk"
+          test -s "$release_apk"
+          cp "$debug_apk" work-shizuku-17-apk/
+          cp "$release_apk" work-shizuku-17-apk/
+          sha256sum work-shizuku-17-apk/*.apk | tee work-shizuku-17-apk/SHA256SUMS.txt
+          printf 'Source: BlueDragon4251/Shizuku@13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198\n' > work-shizuku-17-apk/BUILD-INFO.txt
+
+      - name: Upload Work Bridge APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Work-Shizuku-17-APKs
+          path: work-shizuku-17-apk/*
+          if-no-files-found: error
+          retention-days: 30
