@@ -1,0 +1,83 @@
+name: Build QuickEditX Files
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "quickeditx-files/**"
+      - ".github/workflows/build-quickeditx-files.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Shizuku-enabled file manager
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout VANTA build scripts
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: vanta
+          persist-credentials: false
+
+      - name: Checkout pinned Material Files source
+        uses: actions/checkout@v4
+        with:
+          repository: zhanghai/MaterialFiles
+          ref: 7254ab32c3a84f53f3569f9845bbb8e4b0b16f56
+          path: material-files
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Apply QuickEditX Files branding
+        run: |
+          python3 vanta/quickeditx-files/apply_branding.py material-files
+
+      - name: Build APK
+        working-directory: material-files
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Verify APK and package corresponding license/provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="material-files/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          mkdir -p dist
+          cp "$APK" dist/QuickEditX-Files-1.0.0.apk
+          cp material-files/LICENSE dist/LICENSE-GPL-3.0.txt
+          cat > dist/UPSTREAM-SOURCE.txt <<'EOF'
+          Product: QuickEditX Files
+          Based on: Material Files 1.7.5
+          Upstream: https://github.com/zhanghai/MaterialFiles
+          Pinned commit: 7254ab32c3a84f53f3569f9845bbb8e4b0b16f56
+          Upstream license: GNU GPL v3 or later
+          VANTA modifications: applicationId, app display name, version code/name,
+          and reproducible build workflow. Original copyright notices are preserved.
+          This is an unofficial fork and is not endorsed by the upstream author.
+          EOF
+          unzip -t dist/QuickEditX-Files-1.0.0.apk >/dev/null
+          sha256sum dist/QuickEditX-Files-1.0.0.apk | tee dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload QuickEditX Files APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickEditX-Files-1.0.0
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
