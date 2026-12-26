@@ -92,7 +92,7 @@ if upgrader_text.count(upgrader_anchor) != 1:
     raise SystemExit("AppUpgrader version marker not found exactly once.")
 upgrader_text = upgrader_text.replace(
     upgrader_anchor,
-    upgrader_anchor + "\\nprivate const val VERSION_CODE_QUICKEDITX_FILES_1_0_1 = 2",
+    upgrader_anchor + "\nprivate const val VERSION_CODE_QUICKEDITX_FILES_1_0_1 = 2",
     1
 )
 upgrade_anchor = "    // Continue with new `if`s on lastVersionCode instead of `else if`."
