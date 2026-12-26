@@ -171,9 +171,13 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permissionListener)
         if (userServiceBound) {
-            runCatching { Shizuku.unbindUserService(userServiceArgs, userServiceConnection, true) }
+            // Detach this Activity without killing the daemon UserService.
+            // QuickEditX can attach to the same service when it is opened again.
+            runCatching { Shizuku.unbindUserService(userServiceArgs, userServiceConnection, false) }
         }
+        userServiceBound = false
         remoteFileService = null
+        userServiceReady = false
         super.onDestroy()
     }
 
