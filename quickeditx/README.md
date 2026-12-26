@@ -1,4 +1,4 @@
-# QuickEditX 1.0.6
+# QuickEditX 1.0.7
 
 Professional INI/TXT editor in the VANTA repository, with Shizuku UserService integration.
 
@@ -15,12 +15,12 @@ Professional INI/TXT editor in the VANTA repository, with Shizuku UserService in
 ## PUBG locked-file workflow
 
 1. Close PUBG completely before testing or replacing its config.
-2. Open QuickEditX 1.0.6 and keep Shizuku / QuickEditX UserService connected.
+2. Open QuickEditX 1.0.7 and keep Shizuku / QuickEditX UserService connected.
 3. Keep the path set to:
    `/storage/emulated/0/Android/data/com.tencent.igfit/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Config/Android/UserCustom.ini`
-4. Tap **Test folder**. This is non-destructive. It reports the shell UID/GIDs, target directory owner/group/mode, and whether the shell process can create/write/rename/delete a temporary file in that exact directory.
+4. Tap **Test folder**. This is non-destructive. It reports the shell UID/GIDs, target directory owner/group/mode, and the temporary file's synthesized owner/group/mode, and whether the shell process can create/write/rename/delete a temporary file in that exact directory.
 5. If the test reports PASS, paste or write the complete INI content into the editor.
-6. Tap **Replace locked file** and confirm. The existing unreadable file is preserved intact under a hidden `.quickeditx-original-*.bak` name before the new file is installed. The replacement gets mode 0660 and must inherit the same group as the config directory.
+6. Tap **Replace locked file** and confirm. The existing unreadable file is preserved intact under a hidden `.quickeditx-original-*.bak` name before the new file is installed. The replacement gets mode 0660 and must inherit both the same owner UID and group GID as the config directory; otherwise QuickEditX refuses the replacement.
 7. The app reads the new file back and verifies it. QuickEditX shows **Restore original PUBG config** while the backup exists.
 
 If the probe fails, replacement is refused and the original remains untouched. If the OS denies directory rename, chmod, or file creation, this method cannot work on that device/firmware. It does not elevate UID, bypass SELinux, or grant root. It uses only the directory permissions already effective for Shizuku's shell process.
@@ -46,7 +46,7 @@ Workflow: `.github/workflows/quickeditx-apk.yml`
 ## Package
 
 - Application ID: `com.wawan.quickeditx`
-- Version: `1.0.6`
+- Version: `1.0.7`
 - Minimum Android: 8.0 (API 26)
 - Target SDK: 35
 - Java/Kotlin target: 17
