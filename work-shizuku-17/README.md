@@ -31,3 +31,15 @@ A file owned by PUBG's app UID and mode 0600 remains inaccessible to shell. This
 ## Device target
 
 Initial validation target: Samsung Galaxy A16 4G (SM-A165F), Android 17 / One UI 9. A successful CI build is not a substitute for an on-device test.
+
+
+## Samsung / Android 17 client compatibility fixes
+
+This fork includes guarded compatibility fixes for:
+- UID-scoped client record lookup across short-lived secondary processes.
+- Safe permission/rationale queries before the attach handshake completes.
+- API v13 transactRemote parcel alignment when a client record is not yet present.
+- Live Android permission/config fallback when attaching a client.
+- Preserving authorization entries during transient empty package lookups.
+
+These changes address Shizuku client discovery/authorization and Binder handshake stability. They do not raise the shell UID, bypass SELinux, or grant cross-app private-file ownership.

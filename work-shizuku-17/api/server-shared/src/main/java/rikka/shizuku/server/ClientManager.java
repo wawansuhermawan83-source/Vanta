@@ -43,6 +43,13 @@ public class ClientManager<ConfigMgr extends ConfigManager> {
                 return clientRecord;
             }
         }
+        // Samsung One UI may create transient TileService/worker processes
+        // under the same app UID. Reuse the UID-scoped authorization record.
+        for (ClientRecord clientRecord : clientRecords) {
+            if (clientRecord.uid == uid) {
+                return clientRecord;
+            }
+        }
         return null;
     }
 

@@ -164,10 +164,21 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         if (UserHandleCompat.getAppId(callingUid) == managerAppId) {
             return true;
         }
-        if (clientRecord == null && checkCallingPermission() == PackageManager.PERMISSION_GRANTED) {
-            return true;
+        if (clientRecord != null) {
+            if (clientRecord.allowed) {
+                return true;
+            }
+            boolean osPermissionGranted = checkCallingPermission() == PackageManager.PERMISSION_GRANTED;
+            boolean configPermissionGranted =
+                    (getFlagsForUidInternal(callingUid, ConfigManager.MASK_PERMISSION, true)
+                            & ConfigManager.FLAG_ALLOWED) == ConfigManager.FLAG_ALLOWED;
+            if (osPermissionGranted || configPermissionGranted) {
+                clientRecord.allowed = true;
+                return true;
+            }
+            return false;
         }
-        return false;
+        return checkCallingPermission() == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override
@@ -209,7 +220,8 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
         isManager = MANAGER_APPLICATION_ID.equals(requestPackageName);
 
-        if (clientManager.findClient(callingUid, callingPid) == null) {
+        clientRecord = clientManager.findClient(callingUid, callingPid);
+        if (clientRecord == null) {
             synchronized (this) {
                 clientRecord = clientManager.addClient(callingUid, callingPid, application, requestPackageName, apiVersion);
             }
@@ -236,7 +248,20 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         reply.putString(BIND_APPLICATION_SERVER_SECONTEXT, OsUtils.getSELinuxContext());
         reply.putInt(BIND_APPLICATION_SERVER_PATCH_VERSION, ShizukuApiConstants.SERVER_PATCH_VERSION);
         if (!isManager) {
-            reply.putBoolean(BIND_APPLICATION_PERMISSION_GRANTED, Objects.requireNonNull(clientRecord).allowed);
+            if (clientRecord == null) {
+                LOGGER.w("No client record available for %s uid=%d pid=%d", requestPackageName, callingUid, callingPid);
+                return;
+            }
+            if (!clientRecord.allowed) {
+                boolean osPermissionGranted = checkCallingPermission() == PackageManager.PERMISSION_GRANTED;
+                boolean configPermissionGranted =
+                        (getFlagsForUidInternal(callingUid, ConfigManager.MASK_PERMISSION, true)
+                                & ConfigManager.FLAG_ALLOWED) == ConfigManager.FLAG_ALLOWED;
+                if (osPermissionGranted || configPermissionGranted) {
+                    clientRecord.allowed = true;
+                }
+            }
+            reply.putBoolean(BIND_APPLICATION_PERMISSION_GRANTED, clientRecord.allowed);
             reply.putBoolean(BIND_APPLICATION_SHOULD_SHOW_REQUEST_PERMISSION_RATIONALE, false);
         } else {
             try {

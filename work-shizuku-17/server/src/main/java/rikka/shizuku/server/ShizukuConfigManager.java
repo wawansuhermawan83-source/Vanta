@@ -116,10 +116,8 @@ public class ShizukuConfigManager extends ConfigManager {
             }
 
             List<String> packages = PackageManagerApis.getPackagesForUidNoThrow(entry.uid);
-            if (packages.isEmpty()) {
-                LOGGER.i("remove config for uid %d since it has gone", entry.uid);
-                config.packages.remove(entry);
-                changed = true;
+            if (packages == null || packages.isEmpty()) {
+                LOGGER.w("Package lookup returned no packages for uid %d; preserving saved authorization", entry.uid);
                 continue;
             }
 

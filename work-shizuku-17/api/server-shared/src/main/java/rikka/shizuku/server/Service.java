@@ -144,7 +144,10 @@ public abstract class Service<
         int callingPid = Binder.getCallingPid();
         ClientRecord clientRecord = clientManager.findClient(callingUid, callingPid);
 
-        if (clientRecord != null && clientRecord.apiVersion >= 13) {
+        boolean isApi13 = (clientRecord != null && clientRecord.apiVersion >= 13)
+                || (clientRecord == null && flags == 0 && data.dataAvail() >= 4);
+
+        if (isApi13) {
             targetFlags = data.readInt();
         } else {
             targetFlags = flags;
@@ -256,7 +259,13 @@ public abstract class Service<
             return true;
         }
 
-        return clientManager.requireClient(callingUid, callingPid).allowed;
+        ClientRecord clientRecord = clientManager.findClient(callingUid, callingPid);
+        if (clientRecord != null) {
+            return clientRecord.allowed;
+        }
+
+        ConfigPackageEntry entry = configManager.find(callingUid);
+        return entry != null && entry.isAllowed();
     }
 
     @Override
@@ -297,8 +306,8 @@ public abstract class Service<
             return true;
         }
 
-        clientManager.requireClient(callingUid, callingPid);
-
+        // This query can happen before the client's attachApplication handshake.
+        // It is read-only and should not throw merely because no PID record exists.
         ConfigPackageEntry entry = configManager.find(callingUid);
         return entry != null && entry.isDenied();
     }
