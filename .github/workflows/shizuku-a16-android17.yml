@@ -41,8 +41,12 @@ jobs:
 
       - name: Install required Android SDK, NDK and CMake
         run: |
-          sdkmanager --licenses </dev/null
-          sdkmanager \
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;29.0.13113456" \
