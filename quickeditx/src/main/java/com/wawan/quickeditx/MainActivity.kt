@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
             .processNameSuffix("quickeditx")
             .tag("QuickEditXFileService")
             // Recreate the service after this lifecycle change is installed.
-            .version(2)
+            .version(3)
     }
 
     private val userServiceConnection = object : ServiceConnection {
@@ -288,6 +288,9 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var status by remember { mutableStateOf("Open a text document or read a filesystem path through Shizuku.") }
         var showFindReplace by remember { mutableStateOf(false) }
+        var showReplaceConfirm by remember { mutableStateOf(false) }
+        var lastOriginalBackup by remember { mutableStateOf("") }
+        var folderProbePassed by remember { mutableStateOf(false) }
         var findText by remember { mutableStateOf("") }
         var replaceText by remember { mutableStateOf("") }
         val undoStack = remember { mutableStateListOf<String>() }
@@ -465,6 +468,85 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun probeConfigFolder() {
+            val service = remoteFileService
+            if (!userServiceReady || service == null) {
+                status = "QuickEditX UserService is not connected."
+                return
+            }
+            val target = path.trim()
+            scope.launch {
+                busy = true
+                folderProbePassed = false
+                try {
+                    val report = withContext(Dispatchers.IO) { service.diagnoseParentWrite(target) }
+                    folderProbePassed = report.contains("PASS:")
+                    status = report
+                } catch (error: Throwable) {
+                    folderProbePassed = false
+                    status = "Folder permission test failed: " + (error.message ?: error.javaClass.simpleName)
+                } finally {
+                    busy = false
+                }
+            }
+        }
+
+        fun installReplacement() {
+            val service = remoteFileService
+            if (!userServiceReady || service == null) {
+                status = "QuickEditX UserService is not connected."
+                return
+            }
+            if (content.isBlank()) {
+                status = "Editor is empty. Paste or write the INI content before replacing the locked file."
+                return
+            }
+            val target = path.trim()
+            val newContent = content
+            scope.launch {
+                busy = true
+                try {
+                    val report = withContext(Dispatchers.IO) { service.replaceLockedFile(target, newContent) }
+                    val marker = "Original preserved by rename at: "
+                    lastOriginalBackup = if (report.contains(marker)) {
+                        report.substringAfter(marker).substringBefore(". New file uid=")
+                    } else ""
+                    folderProbePassed = true
+                    dirty = false
+                    currentSource = OpenSource.SHIZUKU
+                    status = report
+                } catch (error: Throwable) {
+                    status = "Locked-file replacement failed safely: " + (error.message ?: error.javaClass.simpleName)
+                } finally {
+                    busy = false
+                    showReplaceConfirm = false
+                }
+            }
+        }
+
+        fun restoreOriginalConfig() {
+            val service = remoteFileService
+            if (!userServiceReady || service == null || lastOriginalBackup.isBlank()) {
+                status = "No restorable original backup is registered in this session."
+                return
+            }
+            val target = path.trim()
+            val backup = lastOriginalBackup
+            scope.launch {
+                busy = true
+                try {
+                    status = withContext(Dispatchers.IO) { service.restoreOriginal(target, backup) }
+                    lastOriginalBackup = ""
+                    dirty = false
+                    currentSource = OpenSource.NONE
+                } catch (error: Throwable) {
+                    status = "Restore failed: " + (error.message ?: error.javaClass.simpleName)
+                } finally {
+                    busy = false
+                }
+            }
+        }
+
         fun saveCurrent() {
             when (currentSource) {
                 OpenSource.SAF -> {
@@ -588,6 +670,27 @@ class MainActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { probeConfigFolder() },
+                            enabled = !busy && userServiceReady && path == DEFAULT_PUBG_CONFIG,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Test folder", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { showReplaceConfirm = true },
+                            enabled = !busy && userServiceReady && path == DEFAULT_PUBG_CONFIG && content.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Replace locked file", fontSize = 11.sp) }
+                    }
+                    if (lastOriginalBackup.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = { restoreOriginalConfig() },
+                            enabled = !busy && userServiceReady,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Restore original PUBG config", fontSize = 11.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { saveCurrent() },
                             enabled = !busy && (dirty || currentSource == OpenSource.NONE),
@@ -668,6 +771,24 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+
+        if (showReplaceConfirm) {
+            AlertDialog(
+                onDismissRequest = { showReplaceConfirm = false },
+                title = { Text("Replace locked PUBG config?") },
+                text = {
+                    Text(
+                        "QuickEditX cannot read the existing 0600 file. This operation will first rename the untouched original to a hidden .quickeditx-original backup, then install the editor text as a new 0660 file in the same folder. Close PUBG before continuing. You can restore the original from the backup button afterward. Continue only if the editor contains the complete INI you want the game to use."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { installReplacement() }) { Text("Back up and replace") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showReplaceConfirm = false }) { Text("Cancel") }
+                }
+            )
         }
 
         if (showFindReplace) {
