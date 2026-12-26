@@ -129,13 +129,13 @@ jobs:
 
           readme = """# Work Shizuku 17
 
-          A rebranded, personal compatibility fork based on the upstream Shizuku source and the Android 17 compatibility work in PR #2721.
+          A rebranded, personal compatibility fork based on the upstream Shizuku source and the Android 17 compatibility work in PR #2717.
 
           ## Provenance and licenses
 
           - Upstream source: https://github.com/RikkaApps/Shizuku
           - Android 17 compatibility source snapshot: https://github.com/BlueDragon4251/Shizuku/commit/13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198
-          - Android 17 compatibility PR: https://github.com/RikkaApps/Shizuku/pull/2721
+          - Android 17 compatibility PR: https://github.com/RikkaApps/Shizuku/pull/2717
           - The upstream Apache-2.0 LICENSE and source copyright headers are retained.
           - The vendored `api/` directory is from RikkaApps/Shizuku-API commit `a27f6e4151ba7b39965ca47edb2bf0aeed7102e5`; its MIT LICENSE is retained at `api/LICENSE`.
           - Upstream launcher icon artwork is excluded and replaced with an original Work Bridge icon.
