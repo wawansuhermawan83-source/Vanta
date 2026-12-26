@@ -64,14 +64,47 @@ s = strings.read_text(encoding="utf-8")
 
 replacements = [
     ("applicationId 'me.zhanghai.android.files'", "applicationId 'com.wawan.quickeditx.files'"),
-    ("versionCode 40", "versionCode 1"),
-    ("versionName '1.7.5'", "versionName '1.0.0'"),
+    ("versionCode 40", "versionCode 2"),
+    ("versionName '1.7.5'", "versionName '1.0.1'"),
 ]
 for old, new in replacements:
     count = g.count(old)
     if count != 1:
         raise SystemExit(f"Expected exactly one Gradle marker {old!r}, got {count}.")
     g = g.replace(old, new, 1)
+
+# Force elevated filesystem operations by default. Material Files' RootFileService
+# selects Shizuku when its binder is available, otherwise the root backend.
+prefs = root / "app/src/main/res/values/donottranslate_prefs.xml"
+prefs_text = prefs.read_text(encoding="utf-8")
+old_default = '<string name="pref_default_value_root_strategy">1</string>'
+new_default = '<string name="pref_default_value_root_strategy">2</string>'
+if prefs_text.count(old_default) != 1:
+    raise SystemExit("Expected exactly one default RootStrategy value of AUTOMATIC (1).")
+prefs.write_text(prefs_text.replace(old_default, new_default, 1), encoding="utf-8")
+
+# Existing 1.0.0 installs have a stored preference, so change it once during the
+# 1.0.1 upgrade as well as changing the fresh-install default above.
+upgrader = root / "app/src/main/java/me/zhanghai/android/files/app/AppUpgrader.kt"
+upgrader_text = upgrader.read_text(encoding="utf-8")
+upgrader_anchor = "private const val VERSION_CODE_LATEST = BuildConfig.VERSION_CODE"
+if upgrader_text.count(upgrader_anchor) != 1:
+    raise SystemExit("AppUpgrader version marker not found exactly once.")
+upgrader_text = upgrader_text.replace(
+    upgrader_anchor,
+    upgrader_anchor + "\\nprivate const val VERSION_CODE_QUICKEDITX_FILES_1_0_1 = 2",
+    1
+)
+upgrade_anchor = "    // Continue with new `if`s on lastVersionCode instead of `else if`."
+if upgrader_text.count(upgrade_anchor) != 1:
+    raise SystemExit("AppUpgrader migration insertion point not found exactly once.")
+migration = """    if (lastVersionCode < VERSION_CODE_QUICKEDITX_FILES_1_0_1) {
+        val key = application.getString(R.string.pref_key_root_strategy)
+        defaultSharedPreferences.edit { putString(key, "2") }
+    }
+"""
+upgrader_text = upgrader_text.replace(upgrade_anchor, migration + upgrade_anchor, 1)
+upgrader.write_text(upgrader_text, encoding="utf-8")
 
 old_app = '<string name="app_name">Material Files</string>'
 new_app = '<string name="app_name">QuickEditX Files</string>'
@@ -93,3 +126,5 @@ print(f"FOSS preprocessing completed for {processed} source/build files.")
 print("Application ID: com.wawan.quickeditx.files")
 print("Display name: QuickEditX Files")
 print("Shizuku backend: preserved")
+print("Default file access mode: ALWAYS (Shizuku when available)")
+print("Existing 1.0.0 installs: migrated to ALWAYS mode")
