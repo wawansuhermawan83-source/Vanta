@@ -1,10 +1,12 @@
 package com.wawan.quickeditx
 
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import android.util.Base64
+import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -61,8 +63,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
-import java.io.BufferedReader
-import java.io.InputStreamReader
 
 private const val SHIZUKU_REQUEST_CODE = 4821
 private const val DEFAULT_PUBG_CONFIG =
@@ -87,21 +87,55 @@ private val AppColors = darkColorScheme(
 )
 
 private enum class OpenSource { NONE, SAF, SHIZUKU }
-private data class ShellResult(val exitCode: Int, val stdout: String, val stderr: String)
 
 class MainActivity : ComponentActivity() {
     private var shizukuConnected by mutableStateOf(false)
     private var shizukuGranted by mutableStateOf(false)
+    private var userServiceReady by mutableStateOf(false)
     private var permissionMessage by mutableStateOf("Shizuku belum diperiksa.")
+    private var remoteFileService: IRemoteFileService? = null
+    private var userServiceBound = false
+
+    private val userServiceArgs by lazy {
+        Shizuku.UserServiceArgs(ComponentName(this, QuickEditXUserService::class.java))
+            .daemon(false)
+            .processNameSuffix("quickeditx")
+            .tag("QuickEditXFileService")
+            .version(1)
+    }
+
+    private val userServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            remoteFileService = IRemoteFileService.Stub.asInterface(service)
+            runOnUiThread {
+                userServiceReady = remoteFileService != null
+                permissionMessage = if (userServiceReady) {
+                    val uid = runCatching { remoteFileService?.getServiceUid() ?: -1 }.getOrDefault(-1)
+                    "UserService connected (uid $uid). Android file permissions still apply."
+                } else {
+                    "UserService connected without a usable file interface."
+                }
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            remoteFileService = null
+            runOnUiThread {
+                userServiceReady = false
+                permissionMessage = "Shizuku UserService disconnected."
+            }
+        }
+    }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == SHIZUKU_REQUEST_CODE) {
             runOnUiThread {
                 refreshShizuku()
-                permissionMessage = if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    "Izin Shizuku diberikan."
+                if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    permissionMessage = "Permission granted. Connecting UserService…"
+                    bindFileService()
                 } else {
-                    "Izin Shizuku ditolak. Izinkan QuickEditX di aplikasi Shizuku."
+                    permissionMessage = "Permission denied. Authorize QuickEditX in the Shizuku app."
                 }
             }
         }
@@ -121,6 +155,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permissionListener)
+        if (userServiceBound) {
+            runCatching { Shizuku.unbindUserService(userServiceArgs, userServiceConnection, true) }
+        }
+        remoteFileService = null
         super.onDestroy()
     }
 
@@ -129,26 +167,48 @@ class MainActivity : ComponentActivity() {
         shizukuGranted = shizukuConnected && runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
-        if (!shizukuConnected) permissionMessage = "Shizuku tidak berjalan."
-        else if (!shizukuGranted) permissionMessage = "Shizuku berjalan; izin QuickEditX belum diberikan."
-        else permissionMessage = "Shizuku terhubung dan izin QuickEditX diberikan."
+        if (!shizukuConnected) {
+            userServiceReady = false
+            permissionMessage = "Shizuku service is not running."
+        } else if (!shizukuGranted) {
+            permissionMessage = "Shizuku is running; QuickEditX permission is required."
+        } else if (userServiceReady) {
+            permissionMessage = "Shizuku and QuickEditX UserService are connected."
+        } else {
+            permissionMessage = "Shizuku permission granted. Connect the file service."
+        }
     }
 
-    private fun requestShizukuPermission() {
+    private fun connectShizuku() {
         try {
             if (!Shizuku.pingBinder()) {
-                permissionMessage = "Jalankan layanan Shizuku melalui Wireless debugging terlebih dahulu."
                 refreshShizuku()
                 return
             }
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
                 refreshShizuku()
-                permissionMessage = "Izin Shizuku sudah aktif."
+                bindFileService()
             } else {
                 Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
             }
         } catch (error: Throwable) {
-            permissionMessage = "Tidak dapat meminta izin Shizuku: " + (error.message ?: "kesalahan tidak diketahui")
+            permissionMessage = "Shizuku error: " + (error.message ?: error.javaClass.simpleName)
+        }
+    }
+
+    private fun bindFileService() {
+        if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            permissionMessage = "Shizuku permission is not available."
+            return
+        }
+        if (userServiceBound && userServiceReady) return
+        try {
+            Shizuku.bindUserService(userServiceArgs, userServiceConnection)
+            userServiceBound = true
+            permissionMessage = "Starting QuickEditX UserService…"
+        } catch (error: Throwable) {
+            userServiceBound = false
+            permissionMessage = "Could not start UserService: " + (error.message ?: error.javaClass.simpleName)
         }
     }
 
@@ -161,7 +221,7 @@ class MainActivity : ComponentActivity() {
         var activeDocumentUri by remember { mutableStateOf<Uri?>(null) }
         var dirty by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
-        var status by remember { mutableStateOf("Buka file melalui SAF atau masukkan path untuk membaca melalui Shizuku.") }
+        var status by remember { mutableStateOf("Open a text document or read a filesystem path through Shizuku.") }
         var showFindReplace by remember { mutableStateOf(false) }
         var findText by remember { mutableStateOf("") }
         var replaceText by remember { mutableStateOf("") }
@@ -185,7 +245,7 @@ class MainActivity : ComponentActivity() {
                     try {
                         val loaded = withContext(Dispatchers.IO) {
                             contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                                ?: throw IllegalStateException("Penyedia dokumen tidak mengembalikan stream.")
+                                ?: throw IllegalStateException("Document provider returned no input stream.")
                         }
                         activeDocumentUri = uri
                         currentSource = OpenSource.SAF
@@ -194,7 +254,7 @@ class MainActivity : ComponentActivity() {
                         dirty = false
                         undoStack.clear()
                         redoStack.clear()
-                        status = "File dibuka melalui Android Storage Access Framework."
+                        status = "File opened through Android Storage Access Framework."
                         runCatching {
                             contentResolver.takePersistableUriPermission(
                                 uri,
@@ -202,7 +262,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     } catch (error: Throwable) {
-                        status = "Gagal membuka dokumen: " + (error.message ?: error.javaClass.simpleName)
+                        status = "Open failed: " + (error.message ?: error.javaClass.simpleName)
                     } finally {
                         busy = false
                     }
@@ -217,15 +277,15 @@ class MainActivity : ComponentActivity() {
                     try {
                         withContext(Dispatchers.IO) {
                             contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
-                                ?: throw IllegalStateException("Tidak dapat membuka stream keluaran.")
+                                ?: throw IllegalStateException("Cannot open output stream.")
                         }
                         activeDocumentUri = uri
                         currentSource = OpenSource.SAF
                         path = uri.toString()
                         dirty = false
-                        status = "Salinan disimpan melalui Android Storage Access Framework."
+                        status = "Copy saved through Android Storage Access Framework."
                     } catch (error: Throwable) {
-                        status = "Gagal menyimpan: " + (error.message ?: error.javaClass.simpleName)
+                        status = "Save failed: " + (error.message ?: error.javaClass.simpleName)
                     } finally {
                         busy = false
                     }
@@ -236,30 +296,31 @@ class MainActivity : ComponentActivity() {
         fun readWithShizuku() {
             val target = path.trim()
             if (target.isBlank() || target.startsWith("content://")) {
-                status = "Masukkan path filesystem, bukan URI dokumen."
+                status = "Enter a filesystem path, not a document URI."
                 return
             }
-            if (!shizukuConnected || !shizukuGranted) {
-                status = "Hubungkan Shizuku dan berikan izin QuickEditX terlebih dahulu."
+            if (!shizukuConnected || !shizukuGranted || !userServiceReady) {
+                connectShizuku()
+                status = "Connect Shizuku and wait for UserService before reading."
+                return
+            }
+            val service = remoteFileService ?: run {
+                status = "UserService binder is not ready. Reconnect Shizuku."
                 return
             }
             scope.launch {
                 busy = true
                 try {
-                    val result = withContext(Dispatchers.IO) { readTextViaShizuku(target) }
-                    if (result.exitCode == 0) {
-                        content = String(Base64.decode(result.stdout.trim(), Base64.DEFAULT), Charsets.UTF_8)
-                        currentSource = OpenSource.SHIZUKU
-                        activeDocumentUri = null
-                        dirty = false
-                        undoStack.clear()
-                        redoStack.clear()
-                        status = "Berhasil membaca file melalui Shizuku. Periksa path dan isi sebelum menyimpan."
-                    } else {
-                        status = explainShellError("Baca file gagal", result)
-                    }
+                    val loaded = withContext(Dispatchers.IO) { service.readText(target) }
+                    content = loaded
+                    currentSource = OpenSource.SHIZUKU
+                    activeDocumentUri = null
+                    dirty = false
+                    undoStack.clear()
+                    redoStack.clear()
+                    status = "File read through Shizuku UserService. Review before editing."
                 } catch (error: Throwable) {
-                    status = "Baca file gagal: " + (error.message ?: error.javaClass.simpleName)
+                    status = explainFileError("Read failed", error)
                 } finally {
                     busy = false
                 }
@@ -271,7 +332,7 @@ class MainActivity : ComponentActivity() {
                 OpenSource.SAF -> {
                     val uri = activeDocumentUri
                     if (uri == null) {
-                        status = "URI dokumen tidak tersedia. Gunakan Simpan Sebagai."
+                        status = "Document URI is missing. Use Save As."
                         return
                     }
                     scope.launch {
@@ -279,20 +340,21 @@ class MainActivity : ComponentActivity() {
                         try {
                             withContext(Dispatchers.IO) {
                                 contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
-                                    ?: throw IllegalStateException("Penyedia dokumen menolak penulisan.")
+                                    ?: throw IllegalStateException("Document provider refused the output stream.")
                             }
                             dirty = false
-                            status = "File berhasil disimpan melalui penyedia dokumen."
+                            status = "File saved through document provider."
                         } catch (error: Throwable) {
-                            status = "Simpan gagal: " + (error.message ?: error.javaClass.simpleName)
+                            status = "Save failed: " + (error.message ?: error.javaClass.simpleName)
                         } finally {
                             busy = false
                         }
                     }
                 }
                 OpenSource.SHIZUKU -> {
-                    if (!shizukuConnected || !shizukuGranted) {
-                        status = "Shizuku tidak aktif atau izin QuickEditX belum diberikan."
+                    val service = remoteFileService
+                    if (!shizukuConnected || !shizukuGranted || !userServiceReady || service == null) {
+                        status = "Shizuku UserService is disconnected. Reconnect before saving."
                         return
                     }
                     val target = path.trim()
@@ -300,15 +362,15 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         busy = true
                         try {
-                            val result = withContext(Dispatchers.IO) { writeTextViaShizuku(target, textToSave) }
-                            if (result.exitCode == 0) {
+                            val saved = withContext(Dispatchers.IO) { service.writeText(target, textToSave) }
+                            if (saved) {
                                 dirty = false
-                                status = "Berhasil menyimpan melalui Shizuku. Cadangan pertama disimpan sebagai .quickeditx.bak."
+                                status = "Saved. First backup retained beside the file as .quickeditx.bak."
                             } else {
-                                status = explainShellError("Simpan gagal", result)
+                                status = "The UserService did not confirm the save."
                             }
                         } catch (error: Throwable) {
-                            status = "Simpan gagal: " + (error.message ?: error.javaClass.simpleName)
+                            status = explainFileError("Save failed", error)
                         } finally {
                             busy = false
                         }
@@ -346,16 +408,17 @@ class MainActivity : ComponentActivity() {
                                         when {
                                             !shizukuConnected -> "Service not running"
                                             !shizukuGranted -> "Permission required"
+                                            !userServiceReady -> "Starting UserService"
                                             else -> "Connected • permission granted"
                                         },
-                                        color = if (shizukuGranted) Success else Warning,
+                                        color = if (userServiceReady) Success else Warning,
                                         fontSize = 11.sp
                                     )
                                 }
                                 Button(
-                                    onClick = { requestShizukuPermission() },
+                                    onClick = { connectShizuku() },
                                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Background)
-                                ) { Text(if (shizukuGranted) "Check" else "Connect") }
+                                ) { Text(if (userServiceReady) "Reconnect" else "Connect") }
                             }
                             Text(permissionMessage, color = TextMuted, fontSize = 10.sp)
                         }
@@ -400,28 +463,22 @@ class MainActivity : ComponentActivity() {
                         Text("EDITOR", color = Accent, fontSize = 11.sp)
                         Spacer(Modifier.weight(1f))
                         Text(content.lineSequence().count().toString() + " lines", color = TextMuted, fontSize = 10.sp)
-                        Spacer(Modifier.width(10.dp))
-                        TextButton(onClick = { showFindReplace = true }) { Text("Find / Replace", color = Accent, fontSize = 11.sp) }
-                        TextButton(
-                            onClick = {
-                                if (undoStack.isNotEmpty()) {
-                                    redoStack.add(content)
-                                    content = undoStack.removeAt(undoStack.lastIndex)
-                                    dirty = true
-                                }
-                            },
-                            enabled = undoStack.isNotEmpty()
-                        ) { Text("Undo", color = Accent, fontSize = 11.sp) }
-                        TextButton(
-                            onClick = {
-                                if (redoStack.isNotEmpty()) {
-                                    undoStack.add(content)
-                                    content = redoStack.removeAt(redoStack.lastIndex)
-                                    dirty = true
-                                }
-                            },
-                            enabled = redoStack.isNotEmpty()
-                        ) { Text("Redo", color = Accent, fontSize = 11.sp) }
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = { showFindReplace = true }) { Text("Find", color = Accent, fontSize = 11.sp) }
+                        TextButton(onClick = {
+                            if (undoStack.isNotEmpty()) {
+                                redoStack.add(content)
+                                content = undoStack.removeAt(undoStack.lastIndex)
+                                dirty = true
+                            }
+                        }, enabled = undoStack.isNotEmpty()) { Text("Undo", color = Accent, fontSize = 11.sp) }
+                        TextButton(onClick = {
+                            if (redoStack.isNotEmpty()) {
+                                undoStack.add(content)
+                                content = redoStack.removeAt(redoStack.lastIndex)
+                                dirty = true
+                            }
+                        }, enabled = redoStack.isNotEmpty()) { Text("Redo", color = Accent, fontSize = 11.sp) }
                     }
 
                     Box(
@@ -458,11 +515,11 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         if (busy) "Working…" else status,
-                        color = if (status.contains("gagal", ignoreCase = true) || status.contains("denied", ignoreCase = true)) Error else TextMuted,
+                        color = if (status.contains("failed", ignoreCase = true) || status.contains("denied", ignoreCase = true)) Error else TextMuted,
                         fontSize = 10.sp
                     )
                     Text(
-                        "Shizuku does not bypass Android file ownership. Some app-private files may remain unreadable.",
+                        "Shizuku UserService runs as shell, not root. Android file ownership and SELinux still apply.",
                         color = TextMuted,
                         fontSize = 9.sp
                     )
@@ -494,49 +551,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun shellQuote(value: String): String =
-    "'" + value.replace("'", "'\\''") + "'"
-
-private fun runShizukuShell(command: String): ShellResult {
-    if (!Shizuku.pingBinder()) return ShellResult(1, "", "Shizuku service is not running.")
-    if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-        return ShellResult(1, "", "QuickEditX has not been granted Shizuku permission.")
-    }
-    val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
-    val stdout = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText() }
-    val stderr = BufferedReader(InputStreamReader(process.errorStream)).use { it.readText() }
-    val exitCode = process.waitFor()
-    return ShellResult(exitCode, stdout, stderr)
-}
-
-private fun readTextViaShizuku(path: String): ShellResult {
-    val quoted = shellQuote(path)
-    val command = "if [ ! -f " + quoted + " ]; then echo 'File not found or not a regular file' >&2; exit 2; fi; " +
-        "if [ ! -r " + quoted + " ]; then echo 'Permission denied: shell UID cannot read this file' >&2; exit 13; fi; " +
-        "base64 " + quoted + " | tr -d '\\r\\n'"
-    return runShizukuShell(command)
-}
-
-private fun writeTextViaShizuku(path: String, content: String): ShellResult {
-    val target = shellQuote(path)
-    val encoded = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-    val backup = shellQuote(path + ".quickeditx.bak")
-    val temp = shellQuote(path + ".quickeditx.tmp")
-    val command = "set -e; target=" + target + "; backup=" + backup + "; temp=" + temp + "; " +
-        "[ -f \"\$target\" ] || { echo 'Target file does not exist' >&2; exit 2; }; " +
-        "if [ ! -e \"\$backup\" ]; then cp \"\$target\" \"\$backup\"; fi; " +
-        "printf '%s' '" + encoded + "' | base64 -d > \"\$temp\"; " +
-        "if ! cat \"\$temp\" > \"\$target\"; then rm -f \"\$temp\"; exit 5; fi; " +
-        "rm -f \"\$temp\""
-    return runShizukuShell(command)
-}
-
-private fun explainShellError(action: String, result: ShellResult): String {
-    val detail = result.stderr.ifBlank { result.stdout }.trim().take(260)
-    return if (result.exitCode == 13 || detail.contains("Permission denied", ignoreCase = true)) {
-        action + ": Permission denied. Shizuku runs commands as Android shell (uid 2000); it cannot override a file owned by another app with mode 0600."
-    } else {
-        action + ": " + (detail.ifBlank { "process exited with code " + result.exitCode })
+private fun explainFileError(action: String, error: Throwable): String {
+    val detail = generateSequence(error) { it.cause }
+        .mapNotNull { it.message }
+        .firstOrNull()
+        .orEmpty()
+    return when {
+        error is SecurityException || detail.contains("Permission denied", ignoreCase = true) ->
+            action + ": Android denied the operation. Shizuku shell cannot override file ownership or mode 0600."
+        else -> action + ": " + detail.ifBlank { error.javaClass.simpleName }
     }
 }
 
