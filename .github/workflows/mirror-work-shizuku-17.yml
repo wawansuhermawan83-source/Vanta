@@ -27,6 +27,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
+      - name: Checkout Work Bridge patch scripts
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          path: builder
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Checkout pinned Android 17 compatibility source
         uses: actions/checkout@v5
         with:
@@ -158,6 +166,8 @@ jobs:
               encoding="utf-8"
           )
           PY
+
+          python3 "$GITHUB_WORKSPACE/builder/shizuku-a16/apply_compat_patches.py" "$project"
 
           cd target
           git config user.name "github-actions[bot]"
