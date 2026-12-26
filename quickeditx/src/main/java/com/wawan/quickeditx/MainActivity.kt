@@ -677,10 +677,20 @@ class MainActivity : ComponentActivity() {
                         ) { Text("Test folder", fontSize = 11.sp) }
                         OutlinedButton(
                             onClick = { showReplaceConfirm = true },
-                            enabled = !busy && userServiceReady && path == DEFAULT_PUBG_CONFIG && content.isNotBlank(),
+                            enabled = !busy && userServiceReady && folderProbePassed && path == DEFAULT_PUBG_CONFIG && content.isNotBlank(),
                             modifier = Modifier.weight(1f)
                         ) { Text("Replace locked file", fontSize = 11.sp) }
                     }
+                    Text(
+                        when {
+                            !folderProbePassed -> "Run Test folder first. This checks directory-entry permissions, not the locked file contents."
+                            content.isBlank() -> "Folder test passed, but the editor is empty. The original 0600 file cannot be read by shell; paste the complete INI text before enabling replacement."
+                            else -> "Folder test passed and editor has content. Replacement will keep the original in a restorable backup."
+                        },
+                        color = if (folderProbePassed && content.isNotBlank()) Success else Warning,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                    )
                     if (lastOriginalBackup.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(
