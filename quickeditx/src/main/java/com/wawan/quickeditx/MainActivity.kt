@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
     private var permissionMessage by mutableStateOf("Shizuku belum diperiksa.")
     private var remoteFileService: IRemoteFileService? = null
     private var userServiceBound = false
+    private var pendingLaunchIntent by mutableStateOf<Intent?>(null)
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(this, QuickEditXUserService::class.java))
@@ -144,9 +145,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingLaunchIntent = intent
         Shizuku.addRequestPermissionResultListener(permissionListener)
         refreshShizuku()
         setContent { QuickEditXApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingLaunchIntent = intent
     }
 
     override fun onResume() {
@@ -213,6 +221,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun extractIncomingUri(source: Intent?): Uri? {
+        if (source == null) return null
+        source.data?.let { return it }
+        if (source.action == Intent.ACTION_SEND || source.action == Intent.ACTION_SEND_MULTIPLE) {
+            @Suppress("DEPRECATION")
+            (source.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)?.let { return it }
+        }
+        source.clipData?.let { clip ->
+            if (clip.itemCount > 0) clip.getItemAt(0).uri?.let { return it }
+        }
+        return null
+    }
+
+    private fun saveSafDocument(uri: Uri, text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 4 * 1024 * 1024) { "File exceeds the 4 MiB editor limit." }
+        val original = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Cannot read source URI before creating backup.")
+        require(original.size <= 4 * 1024 * 1024) { "Original file exceeds the 4 MiB editor limit." }
+
+        val backupDir = java.io.File(filesDir, "document-backups").apply { mkdirs() }
+        val backup = java.io.File(backupDir, "backup-${System.currentTimeMillis()}.ini")
+        backup.writeBytes(original)
+
+        try {
+            contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                output.write(bytes)
+                output.flush()
+            } ?: throw IllegalStateException("Document provider did not grant write access.")
+
+            val verified = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Cannot verify the saved document.")
+            if (!bytes.contentEquals(verified)) {
+                throw IllegalStateException("Read-back verification did not match the edited content.")
+            }
+        } catch (error: Throwable) {
+            runCatching {
+                contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                    output.write(original)
+                    output.flush()
+                }
+            }
+            throw error
+        }
+    }
+
     @Composable
     private fun QuickEditXApp() {
         val scope = rememberCoroutineScope()
@@ -228,12 +282,14 @@ class MainActivity : ComponentActivity() {
         var replaceText by remember { mutableStateOf("") }
         val undoStack = remember { mutableStateListOf<String>() }
         val redoStack = remember { mutableStateListOf<String>() }
-        val incomingUri = intent?.data
+        val incoming = pendingLaunchIntent
+        val incomingUri = extractIncomingUri(incoming)
 
-        // Handle files launched from a file manager's Android "Open with" chooser.
-        LaunchedEffect(incomingUri) {
-            val uri = incomingUri ?: return@LaunchedEffect
-            if (intent?.action != Intent.ACTION_VIEW && intent?.action != Intent.ACTION_EDIT) {
+        // Accept Open with and Share intents from file managers when they grant a content URI.
+        LaunchedEffect(incoming) {
+            val uri = extractIncomingUri(incoming) ?: return@LaunchedEffect
+            val incomingAction = incoming?.action
+            if (incomingAction !in setOf(Intent.ACTION_VIEW, Intent.ACTION_EDIT, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
                 return@LaunchedEffect
             }
             busy = true
@@ -249,20 +305,20 @@ class MainActivity : ComponentActivity() {
                 dirty = false
                 undoStack.clear()
                 redoStack.clear()
-                status = "Opened from Android Open with. Save uses the document provider permission."
-                if ((intent?.flags ?: 0) and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
-                    runCatching {
-                        contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        )
-                    }
+                status = "Opened from file manager ($incomingAction). Save will use the URI permission granted by the sender."
+                val grantedFlags = incoming?.flags ?: 0
+                if (grantedFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
+                    val readFlag = grantedFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    val writeFlag = grantedFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    if (readFlag != 0) runCatching { contentResolver.takePersistableUriPermission(uri, readFlag) }
+                    if (writeFlag != 0) runCatching { contentResolver.takePersistableUriPermission(uri, writeFlag) }
                 }
             } catch (error: Throwable) {
                 status = "Open with failed: " + (error.message ?: error.javaClass.simpleName) +
                     ". Try Open file and select the document through Android's file picker."
             } finally {
                 busy = false
+                pendingLaunchIntent = null
             }
         }
 
@@ -376,12 +432,9 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         busy = true
                         try {
-                            withContext(Dispatchers.IO) {
-                                contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
-                                    ?: throw IllegalStateException("Document provider refused the output stream.")
-                            }
+                            withContext(Dispatchers.IO) { saveSafDocument(uri, content) }
                             dirty = false
-                            status = "File saved through document provider."
+                            status = "File saved and verified through document provider. A private safety backup was retained."
                         } catch (error: Throwable) {
                             status = "Save failed: " + (error.message ?: error.javaClass.simpleName)
                         } finally {
@@ -483,17 +536,25 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(onClick = { openDocument.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }, modifier = Modifier.weight(1f)) {
-                            Text("Open file", fontSize = 11.sp)
+                            Text("Open via SAF", fontSize = 11.sp)
                         }
                         OutlinedButton(onClick = { readWithShizuku() }, modifier = Modifier.weight(1f)) {
                             Text("Read via Shizuku", fontSize = 11.sp)
                         }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { saveCurrent() },
                             enabled = !busy && (dirty || currentSource == OpenSource.NONE),
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Background)
                         ) { Text("Save", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { saveAsDocument.launch("QuickEditX-copy.ini") },
+                            enabled = !busy && content.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save copy / Export", fontSize = 11.sp) }
                     }
 
                     Spacer(Modifier.height(8.dp))
