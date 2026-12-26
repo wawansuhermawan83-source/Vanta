@@ -232,25 +232,39 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace :manager:assembleDebug :manager:assembleRelease
 
-      - name: Verify APKs and calculate SHA-256
+      - name: Verify APKs and prepare separate install artifacts
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p work-shizuku-17-apk
+          mkdir -p work-shizuku-17-release work-shizuku-17-debug
           find work-shizuku-17/manager/build/outputs/apk -type f -name '*.apk' -print
           debug_apk="$(find work-shizuku-17/manager/build/outputs/apk/debug -type f -name '*.apk' | head -n 1)"
           release_apk="$(find work-shizuku-17/manager/build/outputs/apk/release -type f -name '*.apk' | head -n 1)"
           test -s "$debug_apk"
           test -s "$release_apk"
-          cp "$debug_apk" work-shizuku-17-apk/
-          cp "$release_apk" work-shizuku-17-apk/
-          sha256sum work-shizuku-17-apk/*.apk | tee work-shizuku-17-apk/SHA256SUMS.txt
-          printf 'Source: BlueDragon4251/Shizuku@13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198\n' > work-shizuku-17-apk/BUILD-INFO.txt
 
-      - name: Upload Work Bridge APKs
+          # Never put debug and release APKs in one install archive.
+          # They share the same application ID and both have splitName=null;
+          # SAI interprets them as duplicate base APKs when selected together.
+          cp "$release_apk" work-shizuku-17-release/
+          cp "$debug_apk" work-shizuku-17-debug/
+          sha256sum work-shizuku-17-release/*.apk | tee work-shizuku-17-release/SHA256SUMS.txt
+          sha256sum work-shizuku-17-debug/*.apk | tee work-shizuku-17-debug/SHA256SUMS.txt
+          printf 'Release build. Source: BlueDragon4251/Shizuku@13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198\n' > work-shizuku-17-release/BUILD-INFO.txt
+          printf 'Debug build. Source: BlueDragon4251/Shizuku@13d96cfd4ec7e07c62c2a6fd27d261c52e0f4198\n' > work-shizuku-17-debug/BUILD-INFO.txt
+
+      - name: Upload single Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: Work-Shizuku-17-APKs
-          path: work-shizuku-17-apk/*
+          name: Work-Shizuku-17-Release
+          path: work-shizuku-17-release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload single Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Work-Shizuku-17-Debug
+          path: work-shizuku-17-debug/*
           if-no-files-found: error
           retention-days: 30
