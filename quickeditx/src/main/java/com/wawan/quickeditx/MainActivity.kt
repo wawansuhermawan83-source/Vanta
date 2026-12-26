@@ -220,11 +220,11 @@ class MainActivity : ComponentActivity() {
             permissionMessage = "Shizuku permission is not available."
             return
         }
-        if (userServiceBound && userServiceReady) return
+        if (userServiceBound) return
+        userServiceBound = true
         try {
             Shizuku.bindUserService(userServiceArgs, userServiceConnection)
-            userServiceBound = true
-            permissionMessage = "Starting QuickEditX UserService…"
+            permissionMessage = "Attaching to persistent QuickEditX UserService…"
         } catch (error: Throwable) {
             userServiceBound = false
             permissionMessage = "Could not start UserService: " + (error.message ?: error.javaClass.simpleName)
