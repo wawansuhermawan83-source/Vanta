@@ -1,30 +1,35 @@
-# QuickEditX 1.0.3
+# QuickEditX 1.0.6
 
-QuickEditX is an Android INI/TXT editor in the VANTA repository.
+Professional INI/TXT editor in the VANTA repository, with Shizuku UserService integration.
 
-## Document workflows
+## Access methods
 
-- **Android Storage Access Framework (SAF):** open an existing document URI and save it back through the same provider when it grants write access.
-- **Open with / Share:** accept document URIs from file managers through ACTION_VIEW, ACTION_EDIT, ACTION_SEND, and ACTION_SEND_MULTIPLE.
-- **Save copy / Export:** create a separate text document using Android's Create Document picker.
-- **Shizuku UserService:** raw filesystem paths are read or written only when Android actually grants the shell identity access.
-- INI highlighting, Find/Replace, Undo and Redo.
-- SAF overwrites create a private safety copy inside QuickEditX before writing and verify the result by reading it back.
-- Exported copies are also read back and verified before QuickEditX reports success.
+- SAF for documents whose content provider grants access.
+- Open with / Share for content:// and file:// links from file managers.
+- Shizuku UserService for raw filesystem paths that the shell UID can access.
+- Folder permission probe for the PUBG config directory. It creates, writes, renames, reads back, and deletes a temporary probe file; it does not open or alter UserCustom.ini.
+- Confirmed, reversible replacement for the exact PUBG UserCustom.ini path. If the existing 0600 file cannot be read but the parent directory allows entry changes, QuickEditX can rename the intact original to a hidden timestamped backup and install editor text as a new 0660 file with the directory's inherited group. The app verifies the new contents and exposes a Restore original action.
+- INI syntax highlighting, Find/Replace, Undo and Redo.
+- SAF write backups and read-back verification.
 
-## Important Android restriction
+## PUBG locked-file workflow
 
-The Android system document picker generally blocks direct selection of files and folders inside `Android/data` and `Android/obb`. SAF does not bypass those restrictions.
+1. Close PUBG completely before testing or replacing its config.
+2. Open QuickEditX 1.0.6 and keep Shizuku / QuickEditX UserService connected.
+3. Keep the path set to:
+   `/storage/emulated/0/Android/data/com.tencent.igfit/files/UE4Game/ShadowTrackerExtra/ShadowTrackerExtra/Saved/Config/Android/UserCustom.ini`
+4. Tap **Test folder**. This is non-destructive. It reports the shell UID/GIDs, target directory owner/group/mode, and whether the shell process can create/write/rename/delete a temporary file in that exact directory.
+5. If the test reports PASS, paste or write the complete INI content into the editor.
+6. Tap **Replace locked file** and confirm. The existing unreadable file is preserved intact under a hidden `.quickeditx-original-*.bak` name before the new file is installed. The replacement gets mode 0660 and must inherit the same group as the config directory.
+7. The app reads the new file back and verifies it. QuickEditX shows **Restore original PUBG config** while the backup exists.
 
-A PUBG config can be opened by QuickEditX through SAF only when a file manager or document provider that already has legitimate access shares a `content://` URI and grants the required access:
-1. In the file manager, choose **Share** or **Open with** for `UserCustom.ini`.
-2. Select QuickEditX. The sender must grant QuickEditX read access.
-3. Edit the file. Press **Save** only if the provider URI has write access.
-4. If the URI is read-only, use **Save copy / Export** to create an editable copy in Documents or Download. The file manager must separately support copying that edited file back into PUBG's folder.
+If the probe fails, replacement is refused and the original remains untouched. If the OS denies directory rename, chmod, or file creation, this method cannot work on that device/firmware. It does not elevate UID, bypass SELinux, or grant root. It uses only the directory permissions already effective for Shizuku's shell process.
 
-If the file manager cannot read or share the source file, QuickEditX cannot obtain access from the path alone.
+Important: replacing the locked file does not recover the original file's text. It preserves the original as a restorable file by rename. Provide the full new config content before replacing. Keep PUBG closed during the operation.
 
-Shizuku runs as Android shell, not root. It cannot override another app's file owner, mode 0600, or SELinux policy. QuickEditX does not change ownership, UID, or permissions.
+## SAF restrictions
+
+Android 11 and later block ACTION_OPEN_DOCUMENT and ACTION_OPEN_DOCUMENT_TREE selection of files/directories under Android/data and Android/obb. SAF does not bypass this. An external file manager must provide a usable document URI and the necessary read/write grant.
 
 ## Build
 
@@ -41,7 +46,7 @@ Workflow: `.github/workflows/quickeditx-apk.yml`
 ## Package
 
 - Application ID: `com.wawan.quickeditx`
-- Version: `1.0.3`
+- Version: `1.0.6`
 - Minimum Android: 8.0 (API 26)
 - Target SDK: 35
 - Java/Kotlin target: 17
