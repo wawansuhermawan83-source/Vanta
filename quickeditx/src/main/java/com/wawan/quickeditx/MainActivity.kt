@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -227,6 +228,43 @@ class MainActivity : ComponentActivity() {
         var replaceText by remember { mutableStateOf("") }
         val undoStack = remember { mutableStateListOf<String>() }
         val redoStack = remember { mutableStateListOf<String>() }
+        val incomingUri = intent?.data
+
+        // Handle files launched from a file manager's Android "Open with" chooser.
+        LaunchedEffect(incomingUri) {
+            val uri = incomingUri ?: return@LaunchedEffect
+            if (intent?.action != Intent.ACTION_VIEW && intent?.action != Intent.ACTION_EDIT) {
+                return@LaunchedEffect
+            }
+            busy = true
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Android did not grant read access to this document URI.")
+                }
+                activeDocumentUri = uri
+                currentSource = OpenSource.SAF
+                path = uri.toString()
+                content = loaded
+                dirty = false
+                undoStack.clear()
+                redoStack.clear()
+                status = "Opened from Android Open with. Save uses the document provider permission."
+                if ((intent?.flags ?: 0) and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                }
+            } catch (error: Throwable) {
+                status = "Open with failed: " + (error.message ?: error.javaClass.simpleName) +
+                    ". Try Open file and select the document through Android's file picker."
+            } finally {
+                busy = false
+            }
+        }
 
         fun updateContent(next: String) {
             if (next != content) {
