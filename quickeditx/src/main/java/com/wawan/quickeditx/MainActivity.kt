@@ -103,7 +103,8 @@ class MainActivity : ComponentActivity() {
             .daemon(true)
             .processNameSuffix("quickeditx")
             .tag("QuickEditXFileService")
-            .version(1)
+            // Recreate the service after this lifecycle change is installed.
+            .version(2)
     }
 
     private val userServiceConnection = object : ServiceConnection {
