@@ -98,7 +98,7 @@ jobs:
                       'applicationId "com.wawan.workshizuku17"'
                   )
 
-              if path.name == "AndroidManifest.xml" and path.parent.name == "main" and path.parent.parent.name == "manager":
+              if path.relative_to(root).as_posix() == "manager/src/main/AndroidManifest.xml":
                   text = re.sub(r'^\s*android:banner="@mipmap/banner"\s*\n', '', text, flags=re.MULTILINE)
 
               if path.name == "strings.xml" and path.parent.name == "values":
@@ -202,7 +202,7 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
           test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
