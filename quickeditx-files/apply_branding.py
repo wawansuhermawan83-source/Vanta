@@ -87,6 +87,14 @@ prefs.write_text(prefs_text.replace(old_default, new_default, 1), encoding="utf-
 # 1.0.1 upgrade as well as changing the fresh-install default above.
 upgrader = root / "app/src/main/java/me/zhanghai/android/files/app/AppUpgrader.kt"
 upgrader_text = upgrader.read_text(encoding="utf-8")
+import_anchor = "import me.zhanghai.android.files.BuildConfig"
+if upgrader_text.count(import_anchor) != 1:
+    raise SystemExit("AppUpgrader BuildConfig import marker not found exactly once.")
+upgrader_text = upgrader_text.replace(
+    import_anchor,
+    import_anchor + "\\nimport me.zhanghai.android.files.R",
+    1
+)
 upgrader_anchor = "private const val VERSION_CODE_LATEST = BuildConfig.VERSION_CODE"
 if upgrader_text.count(upgrader_anchor) != 1:
     raise SystemExit("AppUpgrader version marker not found exactly once.")
