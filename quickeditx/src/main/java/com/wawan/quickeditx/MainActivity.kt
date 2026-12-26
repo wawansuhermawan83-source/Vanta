@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(this, QuickEditXUserService::class.java))
-            .daemon(false)
+            .daemon(true)
             .processNameSuffix("quickeditx")
             .tag("QuickEditXFileService")
             .version(1)
